@@ -1,5 +1,32 @@
+import colorsys
 import math
 import random
+
+
+def clamp_rgb(rgb_color):
+    """Clamp a 3-channel RGB sequence to an ``(r, g, b)`` 0..255 int tuple."""
+    channels = []
+    for channel in rgb_color[:3]:
+        try:
+            fval = float(channel)
+            if not math.isfinite(fval):
+                fval = 0.0
+        except (TypeError, ValueError):
+            fval = 0.0
+        channels.append(max(0, min(255, int(round(fval)))))
+    while len(channels) < 3:
+        channels.append(0)
+    return (channels[0], channels[1], channels[2])
+
+
+def hsv_color(h, s=0.9, v=1.0):
+    """Convert normalized HSV ``(0..1)`` into an ``(r, g, b)`` 0..255 tuple."""
+    if not (math.isfinite(h) and math.isfinite(s) and math.isfinite(v)):
+        return (0, 0, 0)
+    r, g, b = colorsys.hsv_to_rgb(
+        h % 1.0, max(0.0, min(1.0, float(s))), max(0.0, min(1.0, float(v)))
+    )
+    return (int(round(r * 255)), int(round(g * 255)), int(round(b * 255)))
 
 
 def swap_colors(rgb_color, order="rgb"):
