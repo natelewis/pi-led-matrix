@@ -89,8 +89,10 @@ def run(matrix, config):
     while matrix.ready():
 
         for angle, dist in sine_wave(8, 40, 1.5):
+            if not matrix.ready():
+                break
             t = [
-                v.rotate_x(a).rotate_y(b).rotate_z(c).project((max_y, max_x), 256, dist)
+                v.rotate_x(a).rotate_y(b).rotate_z(c).project((max_x, max_y), 256, dist)
                 for v in vertices
             ]
 

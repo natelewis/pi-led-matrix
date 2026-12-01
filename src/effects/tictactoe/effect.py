@@ -107,10 +107,14 @@ def run(matrix, config):
 
     def celebrate_winner(player, indices):
         for _ in range(5):
+            if not matrix.ready():
+                return
             for idx in indices:
                 draw_mark(matrix, layout, layout["squares"][idx], player, colors["bg"])
             matrix.show()
             matrix.delay(500)
+            if not matrix.ready():
+                return
             for idx in indices:
                 draw_mark(matrix, layout, layout["squares"][idx], player, colors["win"])
             matrix.show()
@@ -138,6 +142,8 @@ def run(matrix, config):
 
         matrix.show()
         matrix.delay(1000)
+        if not matrix.ready():
+            break
 
         if find_winner(active_player):
             print(f"Player {active_player} wins!")

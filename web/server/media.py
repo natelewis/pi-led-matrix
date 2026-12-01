@@ -208,6 +208,10 @@ class ImageMediaStore:
             try:
                 with os.fdopen(fd, "wb") as handle:
                     handle.write(png_bytes)
+                try:
+                    os.chmod(tmp_path, 0o664)
+                except OSError:
+                    pass
                 os.replace(tmp_path, target)
             except Exception:
                 tmp_path.unlink(missing_ok=True)
@@ -366,6 +370,8 @@ class VideoMediaStore:
             raise ValueError("startSec must be a finite non-negative number.")
         if end_sec is not None and (not math.isfinite(end_sec) or end_sec < 0):
             raise ValueError("endSec must be a finite non-negative number.")
+        if end_sec is not None and end_sec > 0 and (end_sec - (start_sec or 0.0)) <= 0.1:
+            raise ValueError("Trim end time must be at least 0.1 seconds after start time.")
         if start_sec is not None and end_sec is not None and end_sec <= start_sec:
             raise ValueError("endSec must be greater than startSec.")
 
@@ -380,7 +386,7 @@ class VideoMediaStore:
 
         self.uploads_dir.mkdir(parents=True, exist_ok=True)
         tmp_input_fd, tmp_input_str = tempfile.mkstemp(
-            prefix="led_vid_in_", suffix=src_ext
+            dir=str(self.uploads_dir), prefix=".vid_in_", suffix=src_ext
         )
         tmp_input = Path(tmp_input_str)
         tmp_out_fd, tmp_out_str = tempfile.mkstemp(
@@ -428,8 +434,11 @@ class VideoMediaStore:
             cmd.extend(["-i", str(tmp_input)])
             if end_sec is not None and end_sec > 0:
                 duration = end_sec - (start_sec or 0.0)
-                if duration > 0.1:
-                    cmd.extend(["-t", f"{duration:.3f}"])
+                if duration <= 0.1:
+                    raise ValueError(
+                        "Trim end time must be at least 0.1 seconds after start time."
+                    )
+                cmd.extend(["-t", f"{duration:.3f}"])
             cmd.extend(
                 [
                     "-vf",
@@ -471,6 +480,10 @@ class VideoMediaStore:
                 while target.exists():
                     target = self.uploads_dir / f"{slug}_{counter}_{width}x{height}.mp4"
                     counter += 1
+                try:
+                    os.chmod(tmp_output, 0o664)
+                except OSError:
+                    pass
                 os.replace(tmp_output, target)
 
             meta = probe_video_metadata(target)

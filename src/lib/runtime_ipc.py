@@ -133,6 +133,10 @@ def write_frame_snapshot(frame_rgb, repo_root=None):
         ).tobytes()
         path = get_frame_path(repo_root)
         path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            os.chmod(path.parent, 0o775)
+        except OSError:
+            pass
         # Use a deterministic per-PID temp file so SIGTERM never accumulates random orphans
         tmp_path = path.with_name(f".frame.{os.getpid()}.tmp")
         flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
@@ -140,6 +144,10 @@ def write_frame_snapshot(frame_rgb, repo_root=None):
         try:
             with os.fdopen(fd, "wb") as handle:
                 handle.write(payload)
+            try:
+                os.chmod(tmp_path, 0o664)
+            except OSError:
+                pass
             os.replace(tmp_path, path)
         except Exception:
             tmp_path.unlink(missing_ok=True)

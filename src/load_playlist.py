@@ -113,7 +113,7 @@ def main_loop():
     initial_cmd = runtime_ipc.read_command()
     last_cmd_id = None
     pending_cmd = None
-    if initial_cmd and (time.time() - float(initial_cmd.get("createdAt", 0))) < 5.0:
+    if initial_cmd and (time.time() - float(initial_cmd.get("createdAt", 0))) < 30.0:
         if initial_cmd.get("action") in ("jump", "play_effect"):
             pending_cmd = initial_cmd
         last_cmd_id = initial_cmd.get("id")

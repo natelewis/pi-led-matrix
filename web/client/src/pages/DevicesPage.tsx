@@ -213,7 +213,7 @@ export function DevicesPage({
 
   const handleLoginSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    if (!loginTarget || !loginPassword) return;
+    if (loginSubmitting || !loginTarget || !loginPassword) return;
     if (loginSetup) {
       if (loginPassword.length < 4) {
         setLoginError('Password must be at least 4 characters.');

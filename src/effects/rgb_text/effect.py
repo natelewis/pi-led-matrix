@@ -46,6 +46,8 @@ def run(matrix, config):
 
     while matrix.ready():
         for label, color, pos in positions:
+            if not matrix.ready():
+                break
             matrix.reset()
             matrix.text(label, pos, font_size, color, FONT_FILE)
             matrix.show()

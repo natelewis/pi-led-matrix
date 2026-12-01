@@ -253,6 +253,10 @@ class ConfigStore:
             try:
                 with os.fdopen(fd, "w", encoding="utf-8") as handle:
                     handle.write(serialized)
+                try:
+                    os.chmod(tmp_path, 0o664)
+                except OSError:
+                    pass
                 os.replace(tmp_path, self.config_path)
             except Exception:
                 tmp_path.unlink(missing_ok=True)

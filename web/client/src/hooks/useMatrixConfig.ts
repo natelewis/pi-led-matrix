@@ -115,10 +115,12 @@ export function useMatrixConfig({
   const save = useCallback(async (overrideConfig?: MatrixConfig) => {
     const payload = overrideConfig ?? draft;
     if (!payload) return false;
+    const seq = loadSeqRef.current;
     setSaving(true);
     setFieldErrors({});
     try {
       const res = await api.config.save(payload);
+      if (seq !== loadSeqRef.current) return false;
       setSavedConfig(res.config);
       setDraft(structuredClone(res.config));
       setSource(res.source);
@@ -126,21 +128,26 @@ export function useMatrixConfig({
       setConfigPath(res.configPath);
       return true;
     } catch (err) {
+      if (seq !== loadSeqRef.current) return false;
       if (onUnauthorized?.(err)) return false;
       if (err instanceof ApiError && err.fields) {
         setFieldErrors(err.fields);
       }
       throw err;
     } finally {
-      setSaving(false);
+      if (seq === loadSeqRef.current) {
+        setSaving(false);
+      }
     }
   }, [draft, onUnauthorized]);
 
   const resetToDefaults = useCallback(async () => {
+    const seq = loadSeqRef.current;
     setSaving(true);
     setFieldErrors({});
     try {
       const res = await api.config.reset();
+      if (seq !== loadSeqRef.current) return false;
       setSavedConfig(res.config);
       setDraft(structuredClone(res.config));
       setSource(res.source);
@@ -148,21 +155,27 @@ export function useMatrixConfig({
       setConfigPath(res.configPath);
       return true;
     } catch (err) {
+      if (seq !== loadSeqRef.current) return false;
       if (onUnauthorized?.(err)) return false;
       throw err;
     } finally {
-      setSaving(false);
+      if (seq === loadSeqRef.current) {
+        setSaving(false);
+      }
     }
   }, [onUnauthorized]);
 
   const reloadEffects = useCallback(async () => {
     if (!enabled) return;
+    const seq = loadSeqRef.current;
     try {
       const fxRes = await api.effects.list();
+      if (seq !== loadSeqRef.current) return;
       setEffects(fxRes.effects);
       setFonts(fxRes.fonts);
       setFontCatalog(fxRes.fontCatalog ?? []);
     } catch (err) {
+      if (seq !== loadSeqRef.current) return;
       onUnauthorized?.(err);
     }
   }, [enabled, onUnauthorized]);

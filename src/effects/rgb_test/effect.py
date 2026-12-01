@@ -3,14 +3,9 @@
 def run(matrix, _):
     """red, green, blue, repeat"""
     while matrix.ready():
-        matrix.reset(matrix.color("red"))
-        matrix.show()
-        matrix.delay(1000)
-
-        matrix.reset(matrix.color("green"))
-        matrix.show()
-        matrix.delay(1000)
-
-        matrix.reset(matrix.color("blue"))
-        matrix.show()
-        matrix.delay(1000)
+        for name in ("red", "green", "blue"):
+            if not matrix.ready():
+                break
+            matrix.reset(matrix.color(name))
+            matrix.show()
+            matrix.delay(1000)

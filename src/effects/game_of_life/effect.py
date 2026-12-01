@@ -41,10 +41,13 @@ def run(matrix, config):
 
     while matrix.ready():
         board = set(
-            (randint(0, cols), randint(0, rows)) for _ in range(initial_population)
+            (randint(0, max(0, cols - 1)), randint(0, max(0, rows - 1)))
+            for _ in range(initial_population)
         )
 
         for i in range(500):
+            if not matrix.ready():
+                break
             matrix.reset(background_color)
             for x, y in board:
                 left = x * scale

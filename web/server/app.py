@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Optional
 from urllib.parse import parse_qs, urlparse
 
-from .auth import AuthManager
+from .auth import AuthManager, RATE_LIMIT_ERROR
 from .config_store import ConfigStore, ConfigValidationError
 from .effects import discover_effects, discover_fonts
 from .fonts import FontStore
@@ -133,7 +133,7 @@ class AppContext:
             if not ok:
                 status = (
                     HTTPStatus.TOO_MANY_REQUESTS
-                    if self.auth.is_rate_limited(client_ip)
+                    if err == RATE_LIMIT_ERROR
                     else HTTPStatus.UNAUTHORIZED
                 )
                 req.send_json({"error": err}, status=status)
@@ -1022,9 +1022,14 @@ class MatrixRequestHandler(BaseHTTPRequestHandler):
                 for prefix in LOCAL_ONLY_PREFIXES
             )
             if not is_local_only and self.headers.get("X-Led-Matrix-Proxy") != "1":
+                requested_target = self.headers.get("X-Matrix-Target")
+                if not requested_target and method == "GET" and parsed_url.query:
+                    qs_target = parse_qs(parsed_url.query).get("_target", [""])[0].strip()
+                    if qs_target:
+                        requested_target = qs_target
                 try:
                     active_remote = self.ctx.targets.resolve_remote_for_request(
-                        self.headers.get("X-Matrix-Target")
+                        requested_target
                     )
                 except ValueError as exc:
                     self.send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)

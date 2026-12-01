@@ -12,6 +12,7 @@ export interface UseGitUpdatesOptions {
   onApiError?: (err: unknown) => boolean;
   onRepoUpdated?: (result: GitPullResponse) => void;
   onBouncePlayback?: () => Promise<void>;
+  onRestartingChange?: (restarting: boolean) => void;
 }
 
 export interface PullAndRestartOutcome {
@@ -29,6 +30,7 @@ export function useGitUpdates({
   onApiError,
   onRepoUpdated,
   onBouncePlayback,
+  onRestartingChange,
 }: UseGitUpdatesOptions) {
   const [status, setStatus] = useState<GitStatusResponse | null>(null);
   const [loading, setLoading] = useState(false);
@@ -57,6 +59,14 @@ export function useGitUpdates({
 
   const targetNameRef = useRef(targetName);
   targetNameRef.current = targetName;
+
+  const onRestartingChangeRef = useRef(onRestartingChange);
+  onRestartingChangeRef.current = onRestartingChange;
+
+  const setRestartingState = useCallback((next: boolean) => {
+    setRestarting(next);
+    onRestartingChangeRef.current?.(next);
+  }, []);
 
   const formatError = useCallback((err: unknown, fallback: string) => {
     if (err instanceof ApiError && err.status === 404) {
@@ -124,7 +134,7 @@ export function useGitUpdates({
     setLastPull(null);
     setError(null);
     setUpdating(false);
-    setRestarting(false);
+    setRestartingState(false);
     setPhaseMessage(null);
 
     if (!enabled) {
@@ -142,13 +152,15 @@ export function useGitUpdates({
 
     return () => {
       seqRef.current += 1;
+      setRestartingState(false);
       window.clearInterval(intervalId);
     };
-  }, [targetId, enabled, checkUpdates]);
+  }, [targetId, enabled, checkUpdates, setRestartingState]);
 
   const pullAndRestart = useCallback(async (): Promise<PullAndRestartOutcome | null> => {
     if (!enabled) return null;
     const seq = ++seqRef.current;
+    const wasPlaying = isPlayingRef.current;
     setUpdating(true);
     setError(null);
     setPhaseMessage('Pulling latest commits & rebuilding changed dependencies…');
@@ -167,7 +179,7 @@ export function useGitUpdates({
 
       if (pull.updated) {
         if (canRestart) {
-          setRestarting(true);
+          setRestartingState(true);
           setPhaseMessage('Restarting Studio server…');
           await api.system.restart();
           if (seq !== seqRef.current) return null;
@@ -184,7 +196,7 @@ export function useGitUpdates({
             serverBackOnline = false;
             setError('Server is still restarting — click Check Updates in a moment.');
           }
-          setRestarting(false);
+          setRestartingState(false);
         }
 
         if (serverBackOnline) {
@@ -194,7 +206,7 @@ export function useGitUpdates({
         if (
           serverBackOnline &&
           (pull.playbackFilesChanged || pull.pythonDepsChanged) &&
-          isPlayingRef.current &&
+          wasPlaying &&
           onBouncePlaybackRef.current
         ) {
           setPhaseMessage('Reloading running playlist…');
@@ -222,16 +234,16 @@ export function useGitUpdates({
     } finally {
       if (seq === seqRef.current) {
         setUpdating(false);
-        setRestarting(false);
+        setRestartingState(false);
         setPhaseMessage(null);
       }
     }
-  }, [enabled, formatError, waitForServerBackOnline]);
+  }, [enabled, formatError, waitForServerBackOnline, setRestartingState]);
 
   const restartServer = useCallback(async (): Promise<boolean> => {
     if (!enabled) return false;
     const seq = ++seqRef.current;
-    setRestarting(true);
+    setRestartingState(true);
     setError(null);
     setPhaseMessage('Restarting Studio server…');
     try {
@@ -254,11 +266,11 @@ export function useGitUpdates({
       throw new Error(msg);
     } finally {
       if (seq === seqRef.current) {
-        setRestarting(false);
+        setRestartingState(false);
         setPhaseMessage(null);
       }
     }
-  }, [enabled, formatError, waitForServerBackOnline]);
+  }, [enabled, formatError, waitForServerBackOnline, setRestartingState]);
 
   const updatesAvailable =
     enabled && status?.isGitRepo && typeof status.behind === 'number' && status.behind > 0

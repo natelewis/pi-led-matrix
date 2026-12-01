@@ -42,8 +42,8 @@ def _resolve_mirror_dir(repo_root: Path) -> Path:
 def _pid_alive(pid: int, updated_at: float) -> bool:
     if pid <= 0:
         return False
-    # Reject stale state even if the OS recycled the PID or left a zombie
-    if updated_at > 0 and (time.time() - updated_at) > HEARTBEAT_STALE_SECONDS:
+    # Reject missing or stale state even if the OS recycled the PID or left a zombie
+    if updated_at <= 0 or (time.time() - updated_at) > HEARTBEAT_STALE_SECONDS:
         return False
     try:
         os.kill(pid, 0)
@@ -387,9 +387,17 @@ class PlaybackController:
     def _touch_mirror_lease(self) -> None:
         try:
             self.mirror_dir.mkdir(parents=True, exist_ok=True)
+            try:
+                os.chmod(self.mirror_dir, 0o775)
+            except OSError:
+                pass
             flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
             fd = os.open(str(self.mirror_lease_path), flags, 0o664)
             os.close(fd)
+            try:
+                os.chmod(self.mirror_lease_path, 0o664)
+            except OSError:
+                pass
             os.utime(self.mirror_lease_path, None)
         except OSError:
             pass

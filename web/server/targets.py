@@ -8,6 +8,7 @@ keeping browser requests same-origin (no CORS or cross-origin cookie issues).
 from __future__ import annotations
 
 import http.client
+import ipaddress
 import json
 import os
 import secrets
@@ -76,8 +77,14 @@ def normalize_target_url(raw_url: str) -> str:
         raise ValueError("Target URL must use http:// or https://.")
     if not parsed.hostname:
         raise ValueError("Target URL must include a hostname or IP address.")
-    if parsed.hostname == "169.254.169.254":
-        raise ValueError("Cloud metadata link-local addresses are not permitted.")
+    try:
+        ip_obj = ipaddress.ip_address(parsed.hostname)
+    except ValueError:
+        ip_obj = None
+    if ip_obj is not None:
+        mapped = getattr(ip_obj, "ipv4_mapped", None)
+        if ip_obj.is_link_local or (mapped is not None and mapped.is_link_local):
+            raise ValueError("Cloud metadata and link-local addresses are not permitted.")
     if parsed.username or parsed.password:
         raise ValueError("Credentials in the URL are not allowed; sign in separately.")
     if parsed.path not in ("", "/") or parsed.query or parsed.fragment:
@@ -399,7 +406,7 @@ class TargetManager:
                 err_msg = parsed.get("error") or f"Remote authentication failed (HTTP {resp.status})."
                 raise RemoteRequestError(
                     str(err_msg),
-                    status=resp.status if resp.status in (400, 401, 429) else 401,
+                    status=resp.status if resp.status in (400, 401, 429) else 502,
                     remote_auth_required=(resp.status == 401),
                 )
 

@@ -17,6 +17,7 @@ export function AuthPage({ initialized, onSetup, onLogin }: AuthPageProps) {
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
+    if (submitting) return;
     setError(null);
 
     if (!initialized) {

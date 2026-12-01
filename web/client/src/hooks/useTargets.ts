@@ -4,6 +4,7 @@ import type { MatrixTarget, TargetsState } from '@/types/matrix';
 
 interface UseTargetsOptions {
   enabled: boolean;
+  suppressUnreachable?: boolean;
   onLocalUnauthorized?: (err: unknown) => boolean;
 }
 
@@ -21,7 +22,11 @@ const DEFAULT_TARGETS: TargetsState = {
   ],
 };
 
-export function useTargets({ enabled, onLocalUnauthorized }: UseTargetsOptions) {
+export function useTargets({
+  enabled,
+  suppressUnreachable = false,
+  onLocalUnauthorized,
+}: UseTargetsOptions) {
   const [state, setState] = useState<TargetsState>(DEFAULT_TARGETS);
   const [initialized, setInitialized] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -33,6 +38,9 @@ export function useTargets({ enabled, onLocalUnauthorized }: UseTargetsOptions) 
 
   const activeTargetIdRef = useRef(state.activeTargetId);
   activeTargetIdRef.current = state.activeTargetId;
+  const suppressUnreachableRef = useRef(suppressUnreachable);
+  suppressUnreachableRef.current = suppressUnreachable;
+  const refreshInFlightRef = useRef(false);
 
   const applyTargetsState = useCallback((next: TargetsState) => {
     setActiveTargetHeader(next.activeTargetId);
@@ -41,7 +49,8 @@ export function useTargets({ enabled, onLocalUnauthorized }: UseTargetsOptions) 
   }, []);
 
   const refresh = useCallback(async () => {
-    if (!enabled) return;
+    if (!enabled || refreshInFlightRef.current) return;
+    refreshInFlightRef.current = true;
     setLoading(true);
     try {
       const next = await api.targets.list();
@@ -49,6 +58,7 @@ export function useTargets({ enabled, onLocalUnauthorized }: UseTargetsOptions) 
     } catch (err) {
       onLocalUnauthorized?.(err);
     } finally {
+      refreshInFlightRef.current = false;
       setLoading(false);
       setInitialized(true);
     }
@@ -81,12 +91,15 @@ export function useTargets({ enabled, onLocalUnauthorized }: UseTargetsOptions) 
           if (!err.targetId || err.targetId === activeTargetIdRef.current) {
             setRemoteAuthNeeded(true);
             setRemoteUnreachableError(null);
+            void refresh();
           }
-          void refresh();
           return true;
         }
         if (err.remoteUnreachable) {
-          if (!err.targetId || err.targetId === activeTargetIdRef.current) {
+          if (
+            !suppressUnreachableRef.current &&
+            (!err.targetId || err.targetId === activeTargetIdRef.current)
+          ) {
             setRemoteUnreachableError(err.message);
           }
           return true;
@@ -187,6 +200,11 @@ export function useTargets({ enabled, onLocalUnauthorized }: UseTargetsOptions) 
     [onLocalUnauthorized, applyTargetsState]
   );
 
+  const clearRemoteErrors = useCallback(() => {
+    setRemoteAuthNeeded(false);
+    setRemoteUnreachableError(null);
+  }, []);
+
   return {
     targets: state.targets,
     activeTargetId: state.activeTargetId,
@@ -198,10 +216,7 @@ export function useTargets({ enabled, onLocalUnauthorized }: UseTargetsOptions) 
     remoteAuthNeeded,
     remoteUnreachableError,
     applyTargetsState,
-    clearRemoteErrors: () => {
-      setRemoteAuthNeeded(false);
-      setRemoteUnreachableError(null);
-    },
+    clearRemoteErrors,
     refresh,
     selectTarget,
     addTarget,

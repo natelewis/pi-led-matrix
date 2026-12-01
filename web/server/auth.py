@@ -22,6 +22,7 @@ MIN_PASSWORD_LENGTH = 4
 RATE_LIMIT_WINDOW_SECONDS = 300
 RATE_LIMIT_MAX_ATTEMPTS = 12
 MAX_TRACKED_IPS = 1024
+RATE_LIMIT_ERROR = "Too many failed login attempts. Please wait a few minutes."
 
 
 def _hash_password(password: str, salt: bytes) -> str:
@@ -211,7 +212,7 @@ class AuthManager:
                 return False, "Password has not been set up yet."
             attempts = self._prune_attempts_locked(client_ip, now)
             if len(attempts) >= RATE_LIMIT_MAX_ATTEMPTS:
-                return False, "Too many failed login attempts. Please wait a few minutes."
+                return False, RATE_LIMIT_ERROR
             # Reserve attempt slot before releasing lock for PBKDF2 so concurrent bursts can't bypass limit
             self._evict_if_oversized_locked(now)
             self._failed_attempts.setdefault(client_ip, []).append(now)

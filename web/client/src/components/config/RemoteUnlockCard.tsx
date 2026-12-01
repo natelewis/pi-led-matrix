@@ -9,13 +9,14 @@ import {
 } from 'lucide-react';
 import { api } from '@/api/client';
 import { Button, Card, CardContent, Field, Input } from '@/components/ui';
-import type { MatrixTarget, TargetProbeResult } from '@/types/matrix';
+import type { MatrixTarget, TargetProbeResult, TargetsState } from '@/types/matrix';
 
 export interface RemoteUnlockCardProps {
   target: MatrixTarget;
   unreachableError?: string | null;
   onLogin: (password: string, setup: boolean) => Promise<void>;
   onSwitchLocal: () => void;
+  onSyncTargetsState?: (next: TargetsState) => void;
   onRetry: () => void;
 }
 
@@ -24,6 +25,7 @@ export function RemoteUnlockCard({
   unreachableError,
   onLogin,
   onSwitchLocal,
+  onSyncTargetsState,
   onRetry,
 }: RemoteUnlockCardProps) {
   const [probe, setProbe] = useState<TargetProbeResult | null>(null);
@@ -43,6 +45,9 @@ export function RemoteUnlockCard({
       const res = await api.targets.testSaved(target.id);
       if (seq !== probeSeqRef.current) return;
       setProbe(res);
+      if (res.targetsState) {
+        onSyncTargetsState?.(res.targetsState);
+      }
       if (res.reachable && res.authenticated) {
         onRetry();
       }
@@ -74,6 +79,7 @@ export function RemoteUnlockCard({
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
+    if (submitting) return;
     setError(null);
     if (needsSetup) {
       if (password.length < 4) {

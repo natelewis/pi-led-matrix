@@ -33,9 +33,11 @@ function MatrixStudioApp() {
   const [section, setSection] = useState<NavSectionId>(readSectionFromHash);
 
   const localAuthenticated = Boolean(auth.status?.authenticated);
+  const [restartingTarget, setRestartingTarget] = useState(false);
 
   const targets = useTargets({
     enabled: localAuthenticated,
+    suppressUnreachable: restartingTarget,
     onLocalUnauthorized: auth.handleUnauthorized,
   });
 
@@ -55,6 +57,7 @@ function MatrixStudioApp() {
 
   const playback = usePlayback({
     enabled: targetDataEnabled,
+    paused: restartingTarget,
     targetKey: targets.activeTargetId,
     onUnauthorized: targets.handleApiError,
   });
@@ -65,6 +68,7 @@ function MatrixStudioApp() {
     targetName: targets.activeTarget.name,
     isPlaying: playback.status.running,
     onApiError: targets.handleApiError,
+    onRestartingChange: setRestartingTarget,
     onRepoUpdated: () => {
       void matrix.reloadEffects();
       if (!matrix.isDirty) {
@@ -295,6 +299,7 @@ function MatrixStudioApp() {
             notify('success', `Connected to ${targets.activeTarget.name}`);
           }}
           onSwitchLocal={() => void handleSelectTarget('local')}
+          onSyncTargetsState={targets.applyTargetsState}
           onRetry={() => targets.clearRemoteErrors()}
         />
       ) : matrix.loading || !matrix.draft ? (

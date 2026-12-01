@@ -1,5 +1,4 @@
 import time
-import cv2
 
 
 def get_start_time():
@@ -36,7 +35,5 @@ def delay(ms):
     Returns:
     None
     """
-    try:
-        cv2.waitKey(ms)
-    except:  # pylint: disable=W0702
-        time.sleep(ms / 1000)
+    if ms and ms > 0:
+        time.sleep(ms / 1000.0)

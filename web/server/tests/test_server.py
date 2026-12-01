@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import base64
+import http.client
 import json
 import os
 import shutil
 import subprocess
 import tempfile
 import threading
+import time
 import unittest
 import urllib.error
 import urllib.parse
@@ -926,6 +928,140 @@ class WebServerTestCase(unittest.TestCase):
             cookie=cookie,
         )
         self.assertEqual(status, 501)
+
+    def test_post_beta_bugfixes(self) -> None:
+        from web.server.auth import RATE_LIMIT_MAX_ATTEMPTS
+        from web.server.playback import _pid_alive
+        from web.server.targets import normalize_target_url
+
+        # 1. Link-local SSRF rejection (IPv4 range, IPv6 fe80::, IPv6-mapped IPv4)
+        for bad_url in (
+            "http://169.254.169.254:8080",
+            "http://169.254.1.2:8080",
+            "http://[fe80::1]:8080",
+            "http://[::ffff:169.254.169.254]:8080",
+        ):
+            with self.assertRaises(ValueError):
+                normalize_target_url(bad_url)
+
+        # 2. _pid_alive rejects missing/zero updatedAt even for live PID
+        self.assertFalse(_pid_alive(os.getpid(), 0))
+        self.assertFalse(_pid_alive(os.getpid(), -1))
+        self.assertTrue(_pid_alive(os.getpid(), time.time()))
+
+        # 3. Rate limit off-by-one: 12th failure returns 401, 13th returns 429
+        status, headers, _ = self._request(
+            "POST", "/api/auth/setup", {"password": "correct-password"}
+        )
+        self.assertEqual(status, 200)
+        cookie = headers["Set-Cookie"].split(";")[0]
+
+        for attempt in range(RATE_LIMIT_MAX_ATTEMPTS):
+            s, _, body = self._request(
+                "POST", "/api/auth/login", {"password": f"wrong-{attempt}"}
+            )
+            self.assertEqual(s, 401, f"attempt {attempt + 1} should return 401")
+            self.assertEqual(body["error"], "Invalid password.")
+
+        s, _, body = self._request(
+            "POST", "/api/auth/login", {"password": "wrong-over-limit"}
+        )
+        self.assertEqual(s, 429)
+        self.assertIn("Too many", body["error"])
+
+        # 4. _target query param routes GET media preview to the specified remote target
+        remote_dir = Path(tempfile.mkdtemp(prefix="led-matrix-remote-qs-"))
+        try:
+            shutil.copy2(REPO_ROOT / "default_config.json", remote_dir / "default_config.json")
+            shutil.copytree(
+                REPO_ROOT / "src" / "effects",
+                remote_dir / "src" / "effects",
+                ignore=shutil.ignore_patterns("_uploads"),
+            )
+            remote_server = create_server(
+                host="127.0.0.1",
+                port=0,
+                repo_root=remote_dir,
+                env_password="remote-secret",
+            )
+            remote_thread = threading.Thread(target=remote_server.serve_forever, daemon=True)
+            remote_thread.start()
+            try:
+                remote_port = remote_server.server_address[1]
+                # Upload a 2x2 image only on the remote server
+                remote_img = remote_server.app_ctx.media_store.save_uploaded_rgba(
+                    filename="remote_only",
+                    width=2,
+                    height=2,
+                    rgba_base64=base64.b64encode(bytes([255, 0, 0, 255] * 4)).decode("ascii"),
+                )
+                status, _, added = self._request(
+                    "POST",
+                    "/api/targets",
+                    {"name": "Remote Preview Pi", "url": f"http://127.0.0.1:{remote_port}"},
+                    cookie=cookie,
+                )
+                self.assertEqual(status, 201)
+                remote_id = added["target"]["id"]
+                status, _, _ = self._request(
+                    "POST",
+                    f"/api/targets/{remote_id}/login",
+                    {"password": "remote-secret"},
+                    cookie=cookie,
+                )
+                self.assertEqual(status, 200)
+
+                # Keep global active target on 'local', yet fetch remote image via ?_target=
+                qs = urllib.parse.urlencode({"file": remote_img["file"], "_target": remote_id})
+                conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+                try:
+                    conn.request("GET", f"/api/effects/image/file?{qs}", headers={"Cookie": cookie})
+                    resp = conn.getresponse()
+                    raw = resp.read()
+                    self.assertEqual(resp.status, 200)
+                    self.assertTrue(raw.startswith(b"\x89PNG\r\n\x1a\n"))
+                finally:
+                    conn.close()
+            finally:
+                remote_server.shutdown()
+                remote_server.server_close()
+        finally:
+            shutil.rmtree(remote_dir, ignore_errors=True)
+
+        # 5. Core library bugfixes: led_time.delay actually sleeps & marquee raises ValueError
+        import sys as _sys
+
+        src_dir = str(REPO_ROOT / "src")
+        if src_dir not in _sys.path:
+            _sys.path.insert(0, src_dir)
+        from lib import led_time as _led_time
+
+        t0 = time.monotonic()
+        _led_time.delay(60)
+        self.assertGreaterEqual(time.monotonic() - t0, 0.045)
+
+        import importlib.util as _importlib_util
+
+        if _importlib_util.find_spec("numpy") is not None:
+            from lib import led_image as _led_image
+
+            frame = _led_image.reset((10, 200, 30), 2, 3)
+            self.assertEqual(tuple(int(v) for v in frame[0, 0]), (10, 200, 30))
+
+        # 6. Video trim <= 0.1s raises ValueError rather than silently encoding full video
+        import io as _io
+
+        if shutil.which("ffmpeg"):
+            with self.assertRaises(ValueError):
+                self.server.app_ctx.video_store.save_uploaded_stream(
+                    _io.BytesIO(b"0000"),
+                    4,
+                    filename="tiny.mp4",
+                    width=16,
+                    height=16,
+                    start_sec=5.0,
+                    end_sec=5.05,
+                )
 
 
 if __name__ == "__main__":

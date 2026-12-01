@@ -253,10 +253,10 @@ export function DisplayPage({
               <Slider
                 id="contrast-slider"
                 min={0}
-                max={5}
+                max={10}
                 step={0.1}
                 value={config.contrast}
-                marks={['0.0', '1.0', '2.5', '5.0']}
+                marks={['0.0', '1.0', '5.0', '10.0']}
                 onChange={(val) => onPatchField('contrast', val)}
               />
             </Field>
@@ -275,10 +275,10 @@ export function DisplayPage({
               <Slider
                 id="color-slider"
                 min={0}
-                max={5}
+                max={10}
                 step={0.1}
                 value={config.color}
-                marks={['0.0', '1.0', '2.5', '5.0']}
+                marks={['0.0', '1.0', '5.0', '10.0']}
                 onChange={(val) => onPatchField('color', val)}
               />
             </Field>

@@ -4,6 +4,7 @@ import type { PlaybackStatus } from '@/types/matrix';
 
 interface UsePlaybackOptions {
   enabled: boolean;
+  paused?: boolean;
   targetKey?: string;
   onUnauthorized?: (err: unknown) => boolean;
 }
@@ -24,8 +25,27 @@ const DEFAULT_STATUS: PlaybackStatus = {
   virtual: null,
 };
 
+function playbackStatusEqual(a: PlaybackStatus, b: PlaybackStatus): boolean {
+  return (
+    a.running === b.running &&
+    a.managed === b.managed &&
+    a.pid === b.pid &&
+    a.status === b.status &&
+    a.mode === b.mode &&
+    a.currentIndex === b.currentIndex &&
+    a.currentEffect === b.currentEffect &&
+    a.playlistLength === b.playlistLength &&
+    a.playlistDelay === b.playlistDelay &&
+    a.startedAt === b.startedAt &&
+    a.elapsedSeconds === b.elapsedSeconds &&
+    a.virtual === b.virtual &&
+    JSON.stringify(a.currentConfig) === JSON.stringify(b.currentConfig)
+  );
+}
+
 export function usePlayback({
   enabled,
+  paused = false,
   targetKey = 'local',
   onUnauthorized,
 }: UsePlaybackOptions) {
@@ -36,6 +56,8 @@ export function usePlayback({
   const epochRef = useRef(0);
   const enabledRef = useRef(enabled);
   enabledRef.current = enabled;
+  const pausedRef = useRef(paused);
+  pausedRef.current = paused;
 
   const clearFollowUpTimer = useCallback(() => {
     if (followUpTimerRef.current !== null) {
@@ -45,13 +67,13 @@ export function usePlayback({
   }, []);
 
   const poll = useCallback(async () => {
-    if (!enabledRef.current || inFlightRef.current) return;
+    if (!enabledRef.current || pausedRef.current || inFlightRef.current) return;
     const epoch = epochRef.current;
     inFlightRef.current = true;
     try {
       const next = await api.playback.status();
       if (enabledRef.current && epoch === epochRef.current) {
-        setStatus(next);
+        setStatus((prev) => (playbackStatusEqual(prev, next) ? prev : next));
       }
     } catch (err) {
       if (epoch === epochRef.current) {
@@ -88,11 +110,12 @@ export function usePlayback({
 
   const runAction = useCallback(
     async (fn: () => Promise<PlaybackStatus>) => {
+      const epoch = epochRef.current;
       setBusy(true);
       try {
         const next = await fn();
-        if (enabledRef.current) {
-          setStatus(next);
+        if (enabledRef.current && epoch === epochRef.current) {
+          setStatus((prev) => (playbackStatusEqual(prev, next) ? prev : next));
           clearFollowUpTimer();
           followUpTimerRef.current = window.setTimeout(() => {
             followUpTimerRef.current = null;
@@ -101,10 +124,14 @@ export function usePlayback({
         }
         return next;
       } catch (err) {
-        onUnauthorized?.(err);
+        if (epoch === epochRef.current) {
+          onUnauthorized?.(err);
+        }
         throw err;
       } finally {
-        setBusy(false);
+        if (epoch === epochRef.current) {
+          setBusy(false);
+        }
       }
     },
     [onUnauthorized, poll, clearFollowUpTimer]
