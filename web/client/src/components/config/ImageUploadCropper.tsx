@@ -12,11 +12,11 @@ import {
 import { api } from '@/api/client';
 import { Badge, Button, Field, Input, Slider, useToast } from '@/components/ui';
 import type { UploadedImageMeta } from '@/types/matrix';
+import { paintLedPreviewCanvas } from '@/utils/ledCanvas';
 import {
   analyzeSmartCrop,
   computeCropRect,
-  paintLedPreviewCanvas,
-  renderMatrixImage,
+  renderMatrixSource,
   uint8ToBase64,
   type ImageFitMode,
   type SmartCropAnalysis,
@@ -46,6 +46,7 @@ export function ImageUploadCropper({
   const { notify } = useToast();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const previewCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const offscreenCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
 
   const [isDraggingFile, setIsDraggingFile] = useState(false);
@@ -147,13 +148,19 @@ export function ImageUploadCropper({
   useEffect(() => {
     const canvas = previewCanvasRef.current;
     if (!canvas || !imageEl) return;
+    if (!offscreenCanvasRef.current) {
+      offscreenCanvasRef.current = document.createElement('canvas');
+    }
 
-    const { rgbaBytes } = renderMatrixImage(imageEl, targetWidth, targetHeight, {
-      fitMode,
-      focalX,
-      focalY,
-      zoom,
-    });
+    const { rgbaBytes } = renderMatrixSource(
+      imageEl,
+      imageEl.naturalWidth,
+      imageEl.naturalHeight,
+      targetWidth,
+      targetHeight,
+      { fitMode, focalX, focalY, zoom },
+      offscreenCanvasRef.current
+    );
     paintLedPreviewCanvas(canvas, rgbaBytes, targetWidth, targetHeight, ledDots);
   }, [imageEl, targetWidth, targetHeight, fitMode, focalX, focalY, zoom, ledDots]);
 
@@ -188,12 +195,18 @@ export function ImageUploadCropper({
     if (!imageEl) return;
     setUploading(true);
     try {
-      const { rgbaBytes } = renderMatrixImage(imageEl, targetWidth, targetHeight, {
-        fitMode,
-        focalX,
-        focalY,
-        zoom,
-      });
+      if (!offscreenCanvasRef.current) {
+        offscreenCanvasRef.current = document.createElement('canvas');
+      }
+      const { rgbaBytes } = renderMatrixSource(
+        imageEl,
+        imageEl.naturalWidth,
+        imageEl.naturalHeight,
+        targetWidth,
+        targetHeight,
+        { fitMode, focalX, focalY, zoom },
+        offscreenCanvasRef.current
+      );
       const rgbaBase64 = uint8ToBase64(rgbaBytes);
       const res = await api.effects.image.upload({
         filename: filename.trim() || 'image',

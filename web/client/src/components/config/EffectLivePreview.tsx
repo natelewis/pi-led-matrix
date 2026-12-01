@@ -13,7 +13,7 @@ import {
 } from 'lucide-react';
 import { api } from '@/api/client';
 import { Badge, Button, Select, useToast } from '@/components/ui';
-import { paintLedPreviewCanvas } from '@/utils/smartCrop';
+import { paintLedPreviewCanvas } from '@/utils/ledCanvas';
 import type { EffectPreviewDiagnostic, EffectPreviewResponse } from '@/types/matrix';
 
 const SIMULATED_SIZES = [

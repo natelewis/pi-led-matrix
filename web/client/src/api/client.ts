@@ -69,6 +69,27 @@ function parseResponseJson(text: string): Record<string, unknown> {
   }
 }
 
+function throwApiError(
+  response: Response,
+  data: Record<string, unknown>,
+  fallbackPrefix: string
+): never {
+  throw new ApiError(
+    (typeof data.error === 'string' && data.error) ||
+      response.statusText ||
+      `${fallbackPrefix} (${response.status})`,
+    response.status,
+    data.fields as Record<string, string> | undefined,
+    {
+      remoteAuthRequired:
+        Boolean(data.remoteAuthRequired) ||
+        response.headers.get('X-Remote-Auth-Required') === '1',
+      remoteUnreachable: Boolean(data.remoteUnreachable),
+      targetId: typeof data.targetId === 'string' ? data.targetId : undefined,
+    }
+  );
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const targetHeaders: Record<string, string> = isTargetScopedPath(path)
     ? { 'X-Matrix-Target': activeTargetHeaderId }
@@ -88,20 +109,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const data = parseResponseJson(text);
 
   if (!response.ok) {
-    throw new ApiError(
-      (typeof data.error === 'string' && data.error) ||
-        response.statusText ||
-        `Request failed (${response.status})`,
-      response.status,
-      data.fields as Record<string, string> | undefined,
-      {
-        remoteAuthRequired:
-          Boolean(data.remoteAuthRequired) ||
-          response.headers.get('X-Remote-Auth-Required') === '1',
-        remoteUnreachable: Boolean(data.remoteUnreachable),
-        targetId: typeof data.targetId === 'string' ? data.targetId : undefined,
-      }
-    );
+    throwApiError(response, data, 'Request failed');
   }
 
   return data as T;
@@ -160,7 +168,6 @@ export const api = {
         method: 'POST',
         body: JSON.stringify({}),
       }),
-    defaults: () => request<{ config: MatrixConfig }>('/api/config/defaults'),
   },
 
   effects: {
@@ -252,20 +259,7 @@ export const api = {
         const text = await response.text();
         const data = parseResponseJson(text);
         if (!response.ok) {
-          throw new ApiError(
-            (typeof data.error === 'string' && data.error) ||
-              response.statusText ||
-              `Upload failed (${response.status})`,
-            response.status,
-            data.fields as Record<string, string> | undefined,
-            {
-              remoteAuthRequired:
-                Boolean(data.remoteAuthRequired) ||
-                response.headers.get('X-Remote-Auth-Required') === '1',
-              remoteUnreachable: Boolean(data.remoteUnreachable),
-              targetId: typeof data.targetId === 'string' ? data.targetId : undefined,
-            }
-          );
+          throwApiError(response, data, 'Upload failed');
         }
         return data as unknown as VideoUploadResponse;
       },
@@ -323,20 +317,7 @@ export const api = {
       if (!response.ok) {
         const text = await response.text();
         const data = parseResponseJson(text);
-        throw new ApiError(
-          (typeof data.error === 'string' && data.error) ||
-            response.statusText ||
-            `Frame fetch failed (${response.status})`,
-          response.status,
-          undefined,
-          {
-            remoteAuthRequired:
-              Boolean(data.remoteAuthRequired) ||
-              response.headers.get('X-Remote-Auth-Required') === '1',
-            remoteUnreachable: Boolean(data.remoteUnreachable),
-            targetId: typeof data.targetId === 'string' ? data.targetId : undefined,
-          }
-        );
+        throwApiError(response, data, 'Frame fetch failed');
       }
       const width = parseInt(response.headers.get('X-Matrix-Width') || '0', 10);
       const height = parseInt(response.headers.get('X-Matrix-Height') || '0', 10);

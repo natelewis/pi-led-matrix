@@ -23,10 +23,10 @@ import {
   useToast,
 } from '@/components/ui';
 import type { UploadedVideoMeta } from '@/types/matrix';
+import { paintLedPreviewCanvas } from '@/utils/ledCanvas';
 import {
   analyzeSmartCropSource,
   computeCropRect,
-  paintLedPreviewCanvas,
   renderMatrixSource,
   type ImageFitMode,
   type SmartCropAnalysis,
@@ -145,11 +145,6 @@ export function VideoUploadCropper({
     rafId = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(rafId);
   }, [isPlaying, drawCurrentFrame]);
-
-  // Redraw whenever crop/fit/zoom/dots change while paused
-  useEffect(() => {
-    drawCurrentFrame();
-  }, [drawCurrentFrame]);
 
   const runSmartAnalysisOnVideo = useCallback(() => {
     const video = videoRef.current;

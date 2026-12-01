@@ -142,7 +142,8 @@ export function useGitUpdates({
       return;
     }
 
-    void checkUpdates({ fetchRemote: true, silent: true });
+    // Read local git metadata immediately without blocking on a network fetch
+    void checkUpdates({ fetchRemote: false, silent: true });
 
     const intervalId = window.setInterval(() => {
       if (document.visibilityState === 'visible' && !busyRef.current) {

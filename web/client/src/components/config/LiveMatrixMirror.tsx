@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Radio, Tv2 } from 'lucide-react';
 import { api } from '@/api/client';
 import { Badge } from '@/components/ui';
-import { paintLedPreviewCanvas } from '@/utils/smartCrop';
+import { paintLedPreviewCanvas } from '@/utils/ledCanvas';
 
 export interface LiveMatrixMirrorProps {
   active: boolean;

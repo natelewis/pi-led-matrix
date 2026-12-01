@@ -355,6 +355,7 @@ function MatrixStudioApp() {
               onPlayPlaylistItem={(idx, item) => void handlePlayPlaylistItem(idx, item)}
               onUpdateConfig={matrix.updateDraft}
               onEffectsChanged={() => void matrix.reloadEffects()}
+              onApiError={targets.handleApiError}
             />
           )}
 

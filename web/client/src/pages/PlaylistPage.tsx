@@ -47,6 +47,7 @@ interface PlaylistPageProps {
   onPlayPlaylistItem: (index: number, item: PlaylistItem) => void;
   onUpdateConfig: (updater: (prev: MatrixConfig) => MatrixConfig) => void;
   onEffectsChanged?: () => void;
+  onApiError?: (err: unknown) => boolean;
 }
 
 const CATEGORIES: { id: 'all' | EffectCategory; label: string }[] = [
@@ -72,6 +73,7 @@ export function PlaylistPage({
   onPlayPlaylistItem,
   onUpdateConfig,
   onEffectsChanged,
+  onApiError,
 }: PlaylistPageProps) {
   const { notify } = useToast();
   const [search, setSearch] = useState('');
@@ -450,6 +452,7 @@ export function PlaylistPage({
         pixelHeight={config.pixel_height}
         ledDots={config.virtual_led_dots}
         onEffectsChanged={onEffectsChanged}
+        onApiError={onApiError}
         onClose={() => setEditingIndex(null)}
         onSave={(nextCfg) => {
           if (editingIndex !== null) {

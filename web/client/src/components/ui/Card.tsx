@@ -52,19 +52,3 @@ export function CardContent({
 }) {
   return <div className={`p-5 ${className}`}>{children}</div>;
 }
-
-export function CardFooter({
-  className = '',
-  children,
-}: {
-  className?: string;
-  children: ReactNode;
-}) {
-  return (
-    <div
-      className={`flex items-center justify-end gap-2 border-t border-slate-800/80 px-5 py-3.5 ${className}`}
-    >
-      {children}
-    </div>
-  );
-}

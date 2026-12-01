@@ -1,21 +1,22 @@
-import { useMemo } from 'react';
+import { memo, useMemo } from 'react';
 import type { MatrixConfig } from '@/types/matrix';
 
 interface MatrixPreviewGridProps {
   config: MatrixConfig;
-  compact?: boolean;
 }
 
 /**
  * Interactive visual representation of the LED matrix geometry, panel splits
  * per GPIO pin, LED dot rendering, alternating wiring, and color/brightness feel.
  */
-export function MatrixPreviewGrid({ config, compact = false }: MatrixPreviewGridProps) {
+export const MatrixPreviewGrid = memo(function MatrixPreviewGrid({
+  config,
+}: MatrixPreviewGridProps) {
   const cols = Math.max(1, Math.min(config.pixel_width, 60));
   const rows = Math.max(1, Math.min(config.pixel_height, 30));
 
-  const sampleCols = compact ? Math.min(cols, 30) : Math.min(cols, 40);
-  const sampleRows = compact ? Math.min(rows, 15) : Math.min(rows, 20);
+  const sampleCols = Math.min(cols, 40);
+  const sampleRows = Math.min(rows, 20);
 
   const cells = useMemo(() => {
     const out: { x: number; y: number; hue: number; lightness: number }[] = [];
@@ -47,7 +48,7 @@ export function MatrixPreviewGrid({ config, compact = false }: MatrixPreviewGrid
           className="relative mx-auto w-full"
           style={{
             aspectRatio: `${Math.max(1, config.pixel_width)} / ${Math.max(1, config.pixel_height)}`,
-            maxHeight: compact ? '160px' : '240px',
+            maxHeight: '240px',
           }}
         >
           <div
@@ -109,4 +110,4 @@ export function MatrixPreviewGrid({ config, compact = false }: MatrixPreviewGrid
       </div>
     </div>
   );
-}
+});

@@ -245,7 +245,7 @@ export function PlaylistItemRow({
           type="button"
           disabled={playDisabled}
           onClick={onPlayNow}
-          title="Play this effect now on local matrix"
+          title="Play this effect now on active matrix"
           className={`rounded-lg p-1.5 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
             isPlaying
               ? 'bg-emerald-500/20 text-emerald-300'
