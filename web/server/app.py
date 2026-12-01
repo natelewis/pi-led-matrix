@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import math
 import mimetypes
 import os
 import posixpath
@@ -22,19 +21,20 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Optional
 from urllib.parse import parse_qs, urlparse
 
-from .auth import AuthManager, RATE_LIMIT_ERROR
-from .config_store import ConfigStore, ConfigValidationError
-from .effects import discover_effects, discover_fonts
+from .auth import AuthManager
+from .config_store import ConfigStore
 from .fonts import FontStore
-from .git_ops import GitOperationError, GitRepoUpdater
+from .git_ops import GitRepoUpdater
 from .media import ImageMediaStore, VideoMediaStore
 from .playback import PlaybackController
-from .preview import render_effect_preview
 from .router import Router
-from .targets import RemoteRequestError, RemoteUnreachableError, TargetManager
+from .routes import register_all_routes
+from .targets import TargetManager
 
 
 MAX_BODY_BYTES = 10_485_760  # 10 MiB
+MAX_CONCURRENT_REQUESTS = 64
+KEEP_ALIVE_IDLE_TIMEOUT = 15.0
 LOCAL_ONLY_PREFIXES = ("/api/health", "/api/auth/", "/api/targets")
 
 
@@ -80,734 +80,7 @@ class AppContext:
 
     def _build_router(self) -> Router:
         router = Router()
-
-        @router.get("/api/health", require_auth=False)
-        def health(req: MatrixRequestHandler, _params: Dict[str, str]) -> None:
-            req.send_json({"status": "ok"})
-
-        @router.get("/api/auth/status", require_auth=False)
-        def auth_status(req: MatrixRequestHandler, _params: Dict[str, str]) -> None:
-            session = self.auth.extract_session_from_cookie_header(
-                req.headers.get("Cookie")
-            )
-            req.send_json(
-                {
-                    "initialized": self.auth.is_initialized,
-                    "authenticated": session is not None,
-                    "envManaged": self.auth.is_env_managed,
-                    "expiresAt": session.get("exp") if session else None,
-                }
-            )
-
-        @router.post("/api/auth/setup", require_auth=False)
-        def auth_setup(req: MatrixRequestHandler, _params: Dict[str, str]) -> None:
-            body = req.read_json_body()
-            if body is None:
-                return
-            password = str(body.get("password", ""))
-            ok, err = self.auth.setup_password(password)
-            if not ok:
-                req.send_json({"error": err}, status=HTTPStatus.BAD_REQUEST)
-                return
-            token = self.auth.create_session_token()
-            cookie = self.auth.build_set_cookie_header(
-                token, secure=req.is_https_request()
-            )
-            req.send_json(
-                {
-                    "initialized": True,
-                    "authenticated": True,
-                    "envManaged": self.auth.is_env_managed,
-                },
-                extra_headers={"Set-Cookie": cookie},
-            )
-
-        @router.post("/api/auth/login", require_auth=False)
-        def auth_login(req: MatrixRequestHandler, _params: Dict[str, str]) -> None:
-            body = req.read_json_body()
-            if body is None:
-                return
-            password = str(body.get("password", ""))
-            client_ip = req.client_address[0] if req.client_address else "unknown"
-            ok, err = self.auth.authenticate(password, client_ip)
-            if not ok:
-                status = (
-                    HTTPStatus.TOO_MANY_REQUESTS
-                    if err == RATE_LIMIT_ERROR
-                    else HTTPStatus.UNAUTHORIZED
-                )
-                req.send_json({"error": err}, status=status)
-                return
-            token = self.auth.create_session_token()
-            cookie = self.auth.build_set_cookie_header(
-                token, secure=req.is_https_request()
-            )
-            req.send_json(
-                {
-                    "initialized": True,
-                    "authenticated": True,
-                    "envManaged": self.auth.is_env_managed,
-                },
-                extra_headers={"Set-Cookie": cookie},
-            )
-
-        @router.post("/api/auth/logout", require_auth=False)
-        def auth_logout(req: MatrixRequestHandler, _params: Dict[str, str]) -> None:
-            req.send_json(
-                {"authenticated": False},
-                extra_headers={
-                    "Set-Cookie": self.auth.build_clear_cookie_header(
-                        secure=req.is_https_request()
-                    )
-                },
-            )
-
-        @router.post("/api/auth/change-password", require_auth=True)
-        def auth_change_password(
-            req: MatrixRequestHandler, _params: Dict[str, str]
-        ) -> None:
-            body = req.read_json_body()
-            if body is None:
-                return
-            current_password = str(body.get("currentPassword", ""))
-            new_password = str(body.get("newPassword", ""))
-            ok, err = self.auth.change_password(current_password, new_password)
-            if not ok:
-                req.send_json({"error": err}, status=HTTPStatus.BAD_REQUEST)
-                return
-            token = self.auth.create_session_token()
-            cookie = self.auth.build_set_cookie_header(
-                token, secure=req.is_https_request()
-            )
-            req.send_json(
-                {"ok": True},
-                extra_headers={"Set-Cookie": cookie},
-            )
-
-        @router.get("/api/config", require_auth=True)
-        def get_config(req: MatrixRequestHandler, _params: Dict[str, str]) -> None:
-            data = self.config_store.load()
-            data["schema"] = self.config_store.get_schema_metadata()
-            req.send_json(data)
-
-        @router.put("/api/config", require_auth=True)
-        def put_config(req: MatrixRequestHandler, _params: Dict[str, str]) -> None:
-            body = req.read_json_body()
-            if body is None:
-                return
-            candidate = body.get("config", body) if isinstance(body, dict) else body
-            try:
-                saved = self.config_store.save(candidate)
-            except ConfigValidationError as exc:
-                req.send_json(
-                    {"error": "Validation failed", "fields": exc.errors},
-                    status=HTTPStatus.UNPROCESSABLE_ENTITY,
-                )
-                return
-            saved["schema"] = self.config_store.get_schema_metadata()
-            self.playback.notify_config_updated()
-            req.send_json(saved)
-
-        @router.post("/api/config/reset", require_auth=True)
-        def reset_config(req: MatrixRequestHandler, _params: Dict[str, str]) -> None:
-            reset_data = self.config_store.reset_to_defaults()
-            reset_data["schema"] = self.config_store.get_schema_metadata()
-            self.playback.notify_config_updated()
-            req.send_json(reset_data)
-
-        @router.get("/api/config/defaults", require_auth=True)
-        def get_default_config(
-            req: MatrixRequestHandler, _params: Dict[str, str]
-        ) -> None:
-            req.send_json({"config": self.config_store.load_default_config()})
-
-        @router.get("/api/effects", require_auth=True)
-        def get_effects(req: MatrixRequestHandler, _params: Dict[str, str]) -> None:
-            font_catalog = self.font_store.list_fonts()
-            req.send_json(
-                {
-                    "effects": discover_effects(self.repo_root),
-                    "fonts": [item["id"] for item in font_catalog],
-                    "fontCatalog": font_catalog,
-                }
-            )
-
-        @router.post("/api/effects/:name/preview", require_auth=True)
-        def preview_effect(req: MatrixRequestHandler, params: Dict[str, str]) -> None:
-            effect_name = params.get("name", "")
-            body = req.read_json_body()
-            if body is None:
-                return
-            cfg_data = self.config_store.load()["config"]
-            raw_w = body.get("width", cfg_data.get("pixel_width", 128))
-            raw_h = body.get("height", cfg_data.get("pixel_height", 72))
-            try:
-                width = int(raw_w)
-                height = int(raw_h)
-            except (TypeError, ValueError):
-                req.send_json(
-                    {"error": "width and height must be integers."},
-                    status=HTTPStatus.BAD_REQUEST,
-                )
-                return
-            effect_cfg = body.get("config")
-            if effect_cfg is not None and not isinstance(effect_cfg, dict):
-                req.send_json(
-                    {"error": "config must be a JSON object."},
-                    status=HTTPStatus.BAD_REQUEST,
-                )
-                return
-            try:
-                payload = render_effect_preview(
-                    self.repo_root, effect_name, effect_cfg or {}, width, height
-                )
-            except ValueError as exc:
-                req.send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
-                return
-            except FileNotFoundError as exc:
-                req.send_json({"error": str(exc)}, status=HTTPStatus.NOT_FOUND)
-                return
-            except NotImplementedError as exc:
-                req.send_json(
-                    {"error": str(exc)}, status=HTTPStatus.NOT_IMPLEMENTED
-                )
-                return
-            except Exception as exc:  # pylint: disable=broad-exception-caught
-                req.send_json(
-                    {"error": f"Preview failed: {exc}"},
-                    status=HTTPStatus.UNPROCESSABLE_ENTITY,
-                )
-                return
-            req.send_json(payload)
-
-        @router.get("/api/fonts", require_auth=True)
-        def list_fonts(req: MatrixRequestHandler, _params: Dict[str, str]) -> None:
-            req.send_json({"fonts": self.font_store.list_fonts()})
-
-        @router.get("/api/fonts/file", require_auth=True)
-        def get_font_file(req: MatrixRequestHandler, _params: Dict[str, str]) -> None:
-            query = parse_qs(urlparse(req.path).query)
-            rel_file = (query.get("file") or [""])[0]
-            try:
-                target = self.font_store.resolve_font_path(rel_file)
-            except ValueError as exc:
-                req.send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
-                return
-            except FileNotFoundError as exc:
-                req.send_json({"error": str(exc)}, status=HTTPStatus.NOT_FOUND)
-                return
-            ext = target.suffix.lower()
-            content_type = "font/otf" if ext == ".otf" else "font/ttf"
-            data = target.read_bytes()
-            req.send_response(int(HTTPStatus.OK))
-            req._write_security_headers()
-            req.send_header("Content-Type", content_type)
-            req.send_header("Cache-Control", "private, max-age=86400")
-            req.send_header("Content-Length", str(len(data)))
-            req.end_headers()
-            req.wfile.write(data)
-
-        @router.post("/api/fonts/upload", require_auth=True)
-        def upload_font_file(req: MatrixRequestHandler, _params: Dict[str, str]) -> None:
-            body = req.read_json_body()
-            if body is None:
-                return
-            filename = str(body.get("filename", "custom.ttf"))
-            data_base64 = body.get("dataBase64")
-            if not isinstance(data_base64, str) or not data_base64:
-                req.send_json(
-                    {"error": "Missing dataBase64 payload."},
-                    status=HTTPStatus.BAD_REQUEST,
-                )
-                return
-            try:
-                saved = self.font_store.save_uploaded_font(filename, data_base64)
-            except ValueError as exc:
-                req.send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
-                return
-            req.send_json(
-                {"font": saved, "fonts": self.font_store.list_fonts()},
-                status=HTTPStatus.CREATED,
-            )
-
-        @router.delete("/api/fonts/file", require_auth=True)
-        def delete_font_file(req: MatrixRequestHandler, _params: Dict[str, str]) -> None:
-            query = parse_qs(urlparse(req.path).query)
-            rel_file = (query.get("file") or [""])[0]
-            try:
-                deleted = self.font_store.delete_uploaded_font(rel_file)
-            except ValueError as exc:
-                req.send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
-                return
-            if not deleted:
-                req.send_json(
-                    {"error": "Uploaded font not found."}, status=HTTPStatus.NOT_FOUND
-                )
-                return
-            req.send_json({"deleted": rel_file, "fonts": self.font_store.list_fonts()})
-
-        @router.get("/api/effects/image/files", require_auth=True)
-        def list_image_files(req: MatrixRequestHandler, _params: Dict[str, str]) -> None:
-            req.send_json({"files": self.media_store.list_images()})
-
-        @router.post("/api/effects/image/upload", require_auth=True)
-        def upload_image_file(req: MatrixRequestHandler, _params: Dict[str, str]) -> None:
-            body = req.read_json_body()
-            if body is None:
-                return
-            filename = str(body.get("filename", "image.png"))
-            rgba_base64 = body.get("rgbaBase64")
-            width = body.get("width")
-            height = body.get("height")
-            if not isinstance(rgba_base64, str) or not rgba_base64:
-                req.send_json(
-                    {"error": "Missing rgbaBase64 payload."},
-                    status=HTTPStatus.BAD_REQUEST,
-                )
-                return
-            try:
-                saved = self.media_store.save_uploaded_rgba(
-                    filename=filename,
-                    width=width,
-                    height=height,
-                    rgba_base64=rgba_base64,
-                )
-            except ValueError as exc:
-                req.send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
-                return
-            req.send_json(
-                {"image": saved, "files": self.media_store.list_images()},
-                status=HTTPStatus.CREATED,
-            )
-
-        @router.get("/api/effects/image/file", require_auth=True)
-        def get_image_file(req: MatrixRequestHandler, _params: Dict[str, str]) -> None:
-            query = parse_qs(urlparse(req.path).query)
-            rel_file = (query.get("file") or [""])[0]
-            try:
-                target = self.media_store.resolve_image_path(rel_file)
-            except ValueError as exc:
-                req.send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
-                return
-            if not target.is_file():
-                req.send_json({"error": "Image file not found."}, status=HTTPStatus.NOT_FOUND)
-                return
-            content_type, _ = mimetypes.guess_type(str(target))
-            data = target.read_bytes()
-            req.send_response(int(HTTPStatus.OK))
-            req._write_security_headers()
-            req.send_header("Content-Type", content_type or "application/octet-stream")
-            req.send_header("Cache-Control", "private, max-age=3600")
-            req.send_header("Content-Length", str(len(data)))
-            req.end_headers()
-            req.wfile.write(data)
-
-        @router.delete("/api/effects/image/file", require_auth=True)
-        def delete_image_file(req: MatrixRequestHandler, _params: Dict[str, str]) -> None:
-            query = parse_qs(urlparse(req.path).query)
-            rel_file = (query.get("file") or [""])[0]
-            try:
-                deleted = self.media_store.delete_upload(rel_file)
-            except ValueError as exc:
-                req.send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
-                return
-            if not deleted:
-                req.send_json({"error": "Uploaded image not found."}, status=HTTPStatus.NOT_FOUND)
-                return
-            req.send_json({"deleted": rel_file, "files": self.media_store.list_images()})
-
-        @router.get("/api/effects/video/files", require_auth=True)
-        def list_video_files(req: MatrixRequestHandler, _params: Dict[str, str]) -> None:
-            req.send_json({"files": self.video_store.list_videos()})
-
-        @router.post("/api/effects/video/upload", require_auth=True)
-        def upload_video_file(req: MatrixRequestHandler, _params: Dict[str, str]) -> None:
-            raw_len = req.headers.get("Content-Length")
-            try:
-                content_length = int(raw_len) if raw_len is not None else -1
-            except ValueError:
-                content_length = -1
-            if content_length <= 0:
-                req.send_json(
-                    {"error": "Missing or invalid Content-Length header."},
-                    status=HTTPStatus.BAD_REQUEST,
-                )
-                return
-
-            query = parse_qs(urlparse(req.path).query)
-            filename = (query.get("filename") or ["video.mp4"])[0]
-            fit_mode = (query.get("fitMode") or ["crop"])[0]
-
-            try:
-                width = int((query.get("width") or ["0"])[0])
-                height = int((query.get("height") or ["0"])[0])
-            except ValueError:
-                req.send_json(
-                    {"error": "width and height must be integers."},
-                    status=HTTPStatus.BAD_REQUEST,
-                )
-                return
-
-            crop_rect = None
-            if all(k in query for k in ("cropX", "cropY", "cropW", "cropH")):
-                try:
-                    raw_vals = [float(query[k][0]) for k in ("cropX", "cropY", "cropW", "cropH")]
-                    if not all(math.isfinite(v) for v in raw_vals):
-                        raise ValueError("Crop coordinates must be finite numbers.")
-                    crop_rect = (
-                        int(round(raw_vals[0])),
-                        int(round(raw_vals[1])),
-                        int(round(raw_vals[2])),
-                        int(round(raw_vals[3])),
-                    )
-                except (ValueError, OverflowError):
-                    req.send_json(
-                        {"error": "Invalid crop parameters."},
-                        status=HTTPStatus.BAD_REQUEST,
-                    )
-                    return
-
-            start_sec = None
-            end_sec = None
-            try:
-                if "startSec" in query and query["startSec"][0] != "":
-                    start_sec = float(query["startSec"][0])
-                    if not math.isfinite(start_sec):
-                        raise ValueError("startSec must be finite")
-                if "endSec" in query and query["endSec"][0] != "":
-                    end_sec = float(query["endSec"][0])
-                    if not math.isfinite(end_sec):
-                        raise ValueError("endSec must be finite")
-            except (ValueError, OverflowError):
-                req.send_json(
-                    {"error": "Invalid trim startSec/endSec parameters."},
-                    status=HTTPStatus.BAD_REQUEST,
-                )
-                return
-
-            try:
-                saved = self.video_store.save_uploaded_stream(
-                    req.rfile,
-                    content_length,
-                    filename=filename,
-                    width=width,
-                    height=height,
-                    fit_mode=fit_mode,
-                    crop_rect=crop_rect,
-                    start_sec=start_sec,
-                    end_sec=end_sec,
-                )
-            except ValueError as exc:
-                req.send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
-                return
-            except RuntimeError as exc:
-                req.send_json(
-                    {"error": str(exc)}, status=HTTPStatus.UNPROCESSABLE_ENTITY
-                )
-                return
-
-            req.send_json(
-                {"video": saved, "files": self.video_store.list_videos()},
-                status=HTTPStatus.CREATED,
-            )
-
-        @router.get("/api/effects/video/file", require_auth=True)
-        def get_video_file(req: MatrixRequestHandler, _params: Dict[str, str]) -> None:
-            query = parse_qs(urlparse(req.path).query)
-            rel_file = (query.get("file") or [""])[0]
-            try:
-                target = self.video_store.resolve_video_path(rel_file)
-            except ValueError as exc:
-                req.send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
-                return
-            if not target.is_file():
-                req.send_json(
-                    {"error": "Video file not found."}, status=HTTPStatus.NOT_FOUND
-                )
-                return
-            req.send_file_with_range(target)
-
-        @router.delete("/api/effects/video/file", require_auth=True)
-        def delete_video_file(req: MatrixRequestHandler, _params: Dict[str, str]) -> None:
-            query = parse_qs(urlparse(req.path).query)
-            rel_file = (query.get("file") or [""])[0]
-            try:
-                deleted = self.video_store.delete_upload(rel_file)
-            except ValueError as exc:
-                req.send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
-                return
-            if not deleted:
-                req.send_json(
-                    {"error": "Uploaded video not found."}, status=HTTPStatus.NOT_FOUND
-                )
-                return
-            req.send_json({"deleted": rel_file, "files": self.video_store.list_videos()})
-
-        @router.get("/api/playback/status", require_auth=True)
-        def playback_status(req: MatrixRequestHandler, _params: Dict[str, str]) -> None:
-            req.send_json(self.playback.get_status())
-
-        @router.post("/api/playback/start", require_auth=True)
-        def playback_start(req: MatrixRequestHandler, _params: Dict[str, str]) -> None:
-            body = req.read_json_body()
-            if body is None:
-                return
-            try:
-                status = self.playback.start(
-                    index=body.get("index"),
-                    effect=body.get("effect"),
-                    config=body.get("config"),
-                )
-            except (ValueError, RuntimeError) as exc:
-                req.send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
-                return
-            req.send_json(status)
-
-        @router.post("/api/playback/stop", require_auth=True)
-        def playback_stop(req: MatrixRequestHandler, _params: Dict[str, str]) -> None:
-            try:
-                status = self.playback.stop()
-            except RuntimeError as exc:
-                req.send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
-                return
-            req.send_json(status)
-
-        @router.post("/api/playback/next", require_auth=True)
-        def playback_next(req: MatrixRequestHandler, _params: Dict[str, str]) -> None:
-            try:
-                status = self.playback.skip_next()
-            except RuntimeError as exc:
-                req.send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
-                return
-            req.send_json(status)
-
-        @router.post("/api/playback/jump", require_auth=True)
-        def playback_jump(req: MatrixRequestHandler, _params: Dict[str, str]) -> None:
-            body = req.read_json_body()
-            if body is None:
-                return
-            try:
-                status = self.playback.jump_to(body.get("index"))  # type: ignore[arg-type]
-            except (ValueError, RuntimeError) as exc:
-                req.send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
-                return
-            req.send_json(status)
-
-        @router.post("/api/playback/play", require_auth=True)
-        def playback_play_effect(
-            req: MatrixRequestHandler, _params: Dict[str, str]
-        ) -> None:
-            body = req.read_json_body()
-            if body is None:
-                return
-            try:
-                status = self.playback.play_effect(
-                    body.get("effect", ""), body.get("config")
-                )
-            except (ValueError, RuntimeError) as exc:
-                req.send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
-                return
-            req.send_json(status)
-
-        @router.post("/api/playback/reload", require_auth=True)
-        def playback_reload(req: MatrixRequestHandler, _params: Dict[str, str]) -> None:
-            self.playback.notify_config_updated()
-            req.send_json(self.playback.get_status())
-
-        @router.get("/api/playback/frame", require_auth=True)
-        def playback_frame(req: MatrixRequestHandler, _params: Dict[str, str]) -> None:
-            snap = self.playback.read_frame_snapshot()
-            if snap is None:
-                req.send_response(int(HTTPStatus.NO_CONTENT))
-                req._write_security_headers()
-                req.send_header("Cache-Control", "no-store")
-                req.send_header("Content-Length", "0")
-                req.end_headers()
-                return
-            width, height, rgb_bytes, mtime = snap
-            req.send_response(int(HTTPStatus.OK))
-            req._write_security_headers()
-            req.send_header("Content-Type", "application/octet-stream")
-            req.send_header("Cache-Control", "no-store")
-            req.send_header("X-Matrix-Width", str(width))
-            req.send_header("X-Matrix-Height", str(height))
-            req.send_header("X-Frame-Timestamp", f"{mtime:.3f}")
-            req.send_header("Content-Length", str(len(rgb_bytes)))
-            req.end_headers()
-            req.wfile.write(rgb_bytes)
-
-        # ---- Local-only Remote Target Management ----
-
-        @router.get("/api/targets", require_auth=True)
-        def list_targets(req: MatrixRequestHandler, _params: Dict[str, str]) -> None:
-            req.send_json(self.targets.list_targets())
-
-        @router.post("/api/targets", require_auth=True)
-        def add_target(req: MatrixRequestHandler, _params: Dict[str, str]) -> None:
-            body = req.read_json_body()
-            if body is None:
-                return
-            try:
-                created = self.targets.add_target(
-                    str(body.get("name", "")), str(body.get("url", ""))
-                )
-            except ValueError as exc:
-                req.send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
-                return
-            payload = self.targets.list_targets()
-            payload["target"] = created
-            req.send_json(payload, status=HTTPStatus.CREATED)
-
-        @router.post("/api/targets/test", require_auth=True)
-        def test_target_url(req: MatrixRequestHandler, _params: Dict[str, str]) -> None:
-            body = req.read_json_body()
-            if body is None:
-                return
-            try:
-                result = self.targets.test_url(str(body.get("url", "")))
-            except ValueError as exc:
-                req.send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
-                return
-            req.send_json(result)
-
-        @router.post("/api/targets/active", require_auth=True)
-        def set_active_target(req: MatrixRequestHandler, _params: Dict[str, str]) -> None:
-            body = req.read_json_body()
-            if body is None:
-                return
-            try:
-                state = self.targets.set_active_target(str(body.get("targetId", "")))
-            except ValueError as exc:
-                req.send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
-                return
-            req.send_json(state)
-
-        @router.delete("/api/targets/:id", require_auth=True)
-        def delete_target(req: MatrixRequestHandler, params: Dict[str, str]) -> None:
-            try:
-                deleted = self.targets.delete_target(params["id"])
-            except ValueError as exc:
-                req.send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
-                return
-            if not deleted:
-                req.send_json({"error": "Target not found."}, status=HTTPStatus.NOT_FOUND)
-                return
-            req.send_json(self.targets.list_targets())
-
-        @router.post("/api/targets/:id/test", require_auth=True)
-        def test_saved_target(req: MatrixRequestHandler, params: Dict[str, str]) -> None:
-            entry = self.targets.get_target(params["id"])
-            if not entry:
-                req.send_json({"error": "Target not found."}, status=HTTPStatus.NOT_FOUND)
-                return
-            token = entry.get("sessionToken", "")
-            result = self.targets.test_url(entry["url"], session_token=token)
-            if result.get("reachable") and not result.get("authenticated") and token:
-                self.targets.clear_target_session(entry["id"], expected_token=token)
-            result["targetsState"] = self.targets.list_targets()
-            req.send_json(result)
-
-        @router.post("/api/targets/:id/login", require_auth=True)
-        def login_remote_target(req: MatrixRequestHandler, params: Dict[str, str]) -> None:
-            body = req.read_json_body()
-            if body is None:
-                return
-            try:
-                result = self.targets.authenticate_target(
-                    params["id"],
-                    str(body.get("password", "")),
-                    setup=bool(body.get("setup", False)),
-                )
-            except ValueError as exc:
-                req.send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
-                return
-            except RemoteUnreachableError as exc:
-                req.send_json(
-                    {
-                        "error": str(exc),
-                        "remoteUnreachable": True,
-                        "targetId": params["id"],
-                    },
-                    status=HTTPStatus.BAD_GATEWAY,
-                )
-                return
-            except RemoteRequestError as exc:
-                extra = (
-                    {"X-Remote-Auth-Required": "1"} if exc.remote_auth_required else None
-                )
-                req.send_json(
-                    {
-                        "error": str(exc),
-                        "remoteAuthRequired": exc.remote_auth_required,
-                        "targetId": params["id"],
-                    },
-                    status=HTTPStatus(exc.status),
-                    extra_headers=extra,
-                )
-                return
-            result["targetsState"] = self.targets.list_targets()
-            req.send_json(result)
-
-        @router.post("/api/targets/:id/logout", require_auth=True)
-        def logout_remote_target(req: MatrixRequestHandler, params: Dict[str, str]) -> None:
-            try:
-                result = self.targets.logout_target(params["id"])
-            except ValueError as exc:
-                req.send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
-                return
-            result["targetsState"] = self.targets.list_targets()
-            req.send_json(result)
-
-        # ---- System / Git Updates (proxied when a remote Pi is active) ----
-
-        @router.get("/api/system/git-status", require_auth=True)
-        def system_git_status(
-            req: MatrixRequestHandler, _params: Dict[str, str]
-        ) -> None:
-            parsed = urlparse(req.path)
-            qs = parse_qs(parsed.query)
-            do_fetch = (qs.get("fetch", ["0"])[0] or "").strip().lower() in (
-                "1",
-                "true",
-                "yes",
-            )
-            try:
-                status = self.git_updater.get_status(fetch=do_fetch)
-            except GitOperationError as exc:
-                req.send_json({"error": str(exc)}, status=HTTPStatus(exc.status))
-                return
-            status["canRestart"] = self.restart_callback is not None
-            req.send_json(status)
-
-        @router.post("/api/system/git-pull", require_auth=True)
-        def system_git_pull(
-            req: MatrixRequestHandler, _params: Dict[str, str]
-        ) -> None:
-            body = req.read_json_body()
-            if body is None:
-                return
-            auto_rebuild = bool(body.get("autoRebuild", True))
-            try:
-                result = self.git_updater.pull(auto_rebuild=auto_rebuild)
-            except GitOperationError as exc:
-                req.send_json({"error": str(exc)}, status=HTTPStatus(exc.status))
-                return
-            result["canRestart"] = self.restart_callback is not None
-            req.send_json(result)
-
-        @router.post("/api/system/restart", require_auth=True)
-        def system_restart(
-            req: MatrixRequestHandler, _params: Dict[str, str]
-        ) -> None:
-            if self.restart_callback is None:
-                req.send_json(
-                    {"error": "Server restart is not enabled in this runtime."},
-                    status=HTTPStatus.NOT_IMPLEMENTED,
-                )
-                return
-            req.send_json({"restarting": True})
-            self.restart_callback()
-
+        register_all_routes(router, self)
         return router
 
 
@@ -815,6 +88,8 @@ class MatrixRequestHandler(BaseHTTPRequestHandler):
     """Handles API routes and serves the built React SPA."""
 
     server_version = "PiLEDMatrixWeb/1.0"
+    protocol_version = "HTTP/1.1"
+    timeout = KEEP_ALIVE_IDLE_TIMEOUT
 
     @property
     def ctx(self) -> AppContext:
@@ -824,6 +99,11 @@ class MatrixRequestHandler(BaseHTTPRequestHandler):
         if os.environ.get("LED_MATRIX_WEB_QUIET") == "1":
             return
         super().log_message(format, *args)
+
+    def log_error(self, format: str, *args: Any) -> None:  # noqa: A002
+        if args and isinstance(args[0], TimeoutError):
+            return
+        super().log_error(format, *args)
 
     def is_https_request(self) -> bool:
         proto = self.headers.get("X-Forwarded-Proto", "")
@@ -886,6 +166,7 @@ class MatrixRequestHandler(BaseHTTPRequestHandler):
             if len(parts) != 2 or (not parts[0] and not parts[1]):
                 self.send_response(int(HTTPStatus.REQUESTED_RANGE_NOT_SATISFIABLE))
                 self.send_header("Content-Range", f"bytes */{file_size}")
+                self.send_header("Content-Length", "0")
                 self.end_headers()
                 return
             try:
@@ -902,11 +183,13 @@ class MatrixRequestHandler(BaseHTTPRequestHandler):
             except ValueError:
                 self.send_response(int(HTTPStatus.REQUESTED_RANGE_NOT_SATISFIABLE))
                 self.send_header("Content-Range", f"bytes */{file_size}")
+                self.send_header("Content-Length", "0")
                 self.end_headers()
                 return
             if file_size == 0 or start < 0 or start >= file_size or end < start:
                 self.send_response(int(HTTPStatus.REQUESTED_RANGE_NOT_SATISFIABLE))
                 self.send_header("Content-Range", f"bytes */{file_size}")
+                self.send_header("Content-Length", "0")
                 self.end_headers()
                 return
             end = min(end, file_size - 1)
@@ -967,6 +250,7 @@ class MatrixRequestHandler(BaseHTTPRequestHandler):
             )
             return None
         raw_body = self.rfile.read(length) if length > 0 else b"{}"
+        self._body_consumed = True
         try:
             parsed = json.loads(
                 raw_body.decode("utf-8"),
@@ -986,7 +270,37 @@ class MatrixRequestHandler(BaseHTTPRequestHandler):
             return None
         return parsed
 
+    def _drain_or_close_unconsumed_body(self) -> None:
+        """Keep HTTP/1.1 keep-alive streams synchronized if a route did not read the request body."""
+        if getattr(self, "_body_consumed", False):
+            return
+        raw_len = self.headers.get("Content-Length")
+        if not raw_len:
+            return
+        try:
+            length = int(raw_len)
+        except ValueError:
+            self.close_connection = True
+            return
+        if length <= 0:
+            return
+        if length <= 65536:
+            try:
+                self.rfile.read(length)
+                self._body_consumed = True
+                return
+            except OSError:
+                pass
+        self.close_connection = True
+
     def _dispatch(self, method: str) -> None:
+        self._body_consumed = False
+        try:
+            self._dispatch_inner(method)
+        finally:
+            self._drain_or_close_unconsumed_body()
+
+    def _dispatch_inner(self, method: str) -> None:
         parsed_url = urlparse(self.path)
         path = parsed_url.path
 
@@ -1139,6 +453,26 @@ class MatrixRequestHandler(BaseHTTPRequestHandler):
         self._dispatch("DELETE")
 
 
+class MatrixHTTPServer(ThreadingHTTPServer):
+    """ThreadingHTTPServer with bounded concurrency and HTTP/1.1 keep-alive support."""
+
+    daemon_threads = True
+
+    def __init__(self, server_address: Any, handler_cls: Any, max_workers: int = MAX_CONCURRENT_REQUESTS) -> None:
+        self._worker_sem = threading.BoundedSemaphore(max_workers)
+        super().__init__(server_address, handler_cls)
+
+    def process_request_thread(self, request: Any, client_address: Any) -> None:
+        with self._worker_sem:
+            super().process_request_thread(request, client_address)
+
+    def server_close(self) -> None:
+        app_ctx = getattr(self, "app_ctx", None)
+        if app_ctx is not None:
+            app_ctx.targets.close()
+        super().server_close()
+
+
 def create_server(
     host: str,
     port: int,
@@ -1150,8 +484,7 @@ def create_server(
     env_password: Optional[str] = None,
     restart_callback: Optional[Callable[[], None]] = None,
 ) -> ThreadingHTTPServer:
-    httpd = ThreadingHTTPServer((host, port), MatrixRequestHandler)
-    httpd.daemon_threads = True
+    httpd = MatrixHTTPServer((host, port), MatrixRequestHandler)
     httpd.app_ctx = AppContext(  # type: ignore[attr-defined]
         repo_root=repo_root,
         static_dir=static_dir,
@@ -1166,8 +499,8 @@ def create_server(
 def _snapshot_server_mtimes(server_dir: Path) -> Dict[Path, float]:
     return {
         p: p.stat().st_mtime
-        for p in server_dir.glob("*.py")
-        if p.is_file()
+        for p in server_dir.rglob("*.py")
+        if p.is_file() and "__pycache__" not in p.parts
     }
 
 

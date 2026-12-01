@@ -48,7 +48,8 @@ class GitRepoUpdater:
 
     def __init__(self, repo_root: Path) -> None:
         self.repo_root = repo_root.resolve()
-        self._lock = threading.Lock()
+        self._fetch_lock = threading.Lock()
+        self._pull_lock = threading.Lock()
 
     def _build_subprocess_kwargs(self) -> Tuple[Dict[str, str], Dict[str, Any]]:
         env = dict(os.environ)
@@ -190,14 +191,18 @@ class GitRepoUpdater:
                     self._resolve_branch_and_upstream()
                 )
 
-        commit_proc = self._run_git(["rev-parse", "--short", "HEAD"], timeout=5.0)
-        commit = commit_proc.stdout.strip() if commit_proc.returncode == 0 else None
-
-        msg_proc = self._run_git(["log", "-1", "--pretty=%s"], timeout=5.0)
-        commit_message = msg_proc.stdout.strip() if msg_proc.returncode == 0 else None
-
-        date_proc = self._run_git(["log", "-1", "--pretty=%cI"], timeout=5.0)
-        commit_date = date_proc.stdout.strip() if date_proc.returncode == 0 else None
+        log_proc = self._run_git(
+            ["log", "-1", "--pretty=format:%h\x1f%s\x1f%cI"], timeout=5.0
+        )
+        commit = None
+        commit_message = None
+        commit_date = None
+        if log_proc.returncode == 0 and log_proc.stdout:
+            log_parts = log_proc.stdout.split("\x1f", 2)
+            if len(log_parts) == 3:
+                commit = log_parts[0].strip() or None
+                commit_message = log_parts[1].strip() or None
+                commit_date = log_parts[2].strip() or None
 
         remote_to_query = remote_name or "origin"
         remote_proc = self._run_git(["remote", "get-url", remote_to_query], timeout=5.0)
@@ -207,20 +212,42 @@ class GitRepoUpdater:
             else None
         )
 
-        # Only check tracked files so gitignored or local media/config files don't look "dirty"
+        # Single git status --porcelain=v2 --branch call yields dirty tracked files & ahead/behind
         status_proc = self._run_git(
-            ["status", "--porcelain", "--untracked-files=no"], timeout=5.0
+            ["status", "--porcelain=v2", "--branch", "--untracked-files=no"],
+            timeout=5.0,
         )
         dirty_files: List[str] = []
-        if status_proc.returncode == 0:
-            for line in status_proc.stdout.splitlines():
-                if len(line) >= 4:
-                    dirty_files.append(line[3:].strip())
-        dirty = len(dirty_files) > 0
-
         ahead: Optional[int] = None
         behind: Optional[int] = None
-        if upstream_ref:
+        if status_proc.returncode == 0:
+            for line in status_proc.stdout.splitlines():
+                if line.startswith("# branch.ab "):
+                    ab_parts = line[len("# branch.ab "):].split()
+                    if len(ab_parts) == 2:
+                        try:
+                            ahead = abs(int(ab_parts[0]))
+                            behind = abs(int(ab_parts[1]))
+                        except ValueError:
+                            pass
+                elif line and not line.startswith("#"):
+                    # Porcelain v2 ordinary/renamed entries put path after metadata columns
+                    if line.startswith("1 "):
+                        fields = line.split(" ", 8)
+                        if len(fields) >= 9:
+                            dirty_files.append(fields[8].strip())
+                    elif line.startswith("2 "):
+                        fields = line.split(" ", 9)
+                        if len(fields) >= 10:
+                            dirty_files.append(fields[9].split("\t", 1)[0].strip())
+                    elif line.startswith("u "):
+                        fields = line.split(" ", 10)
+                        if len(fields) >= 11:
+                            dirty_files.append(fields[10].strip())
+        dirty = len(dirty_files) > 0
+
+        # Fallback if branch has no configured @{u} yet but origin/<branch> exists
+        if ahead is None and behind is None and upstream_ref:
             lr_proc = self._run_git(
                 ["rev-list", "--left-right", "--count", f"HEAD...{upstream_ref}"],
                 timeout=5.0,
@@ -251,8 +278,11 @@ class GitRepoUpdater:
         }
 
     def get_status(self, *, fetch: bool = False) -> Dict[str, Any]:
-        with self._lock:
-            return self._get_status_unlocked(fetch=fetch)
+        # Only serialize remote fetches so status reads never hang behind a long pip/npm rebuild
+        if fetch:
+            with self._fetch_lock:
+                return self._get_status_unlocked(fetch=True)
+        return self._get_status_unlocked(fetch=False)
 
     def _resolve_python_executable(self) -> str:
         for candidate in (
@@ -393,7 +423,7 @@ class GitRepoUpdater:
 
     def pull(self, *, auto_rebuild: bool = True) -> Dict[str, Any]:
         """Fetch, fast-forward (`--ff-only`), and conditionally rebuild changed deps/UI."""
-        with self._lock:
+        with self._pull_lock:
             if not self._is_git_repo():
                 raise GitOperationError(
                     "This installation is not a git repository.", status=400

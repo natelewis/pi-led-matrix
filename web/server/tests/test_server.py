@@ -30,8 +30,12 @@ class WebServerTestCase(unittest.TestCase):
         os.environ["LED_MATRIX_WEB_QUIET"] = "1"
         self.tmpdir = Path(tempfile.mkdtemp(prefix="led_matrix_web_test_"))
         shutil.copy2(REPO_ROOT / "default_config.json", self.tmpdir / "default_config.json")
-        # Mirror src/effects and fonts for discovery
-        shutil.copytree(REPO_ROOT / "src" / "effects", self.tmpdir / "src" / "effects")
+        # Mirror src/effects and fonts for discovery (skip developer _uploads/)
+        shutil.copytree(
+            REPO_ROOT / "src" / "effects",
+            self.tmpdir / "src" / "effects",
+            ignore=shutil.ignore_patterns("_uploads"),
+        )
         shutil.copytree(REPO_ROOT / "fonts", self.tmpdir / "fonts")
 
         static_dir = self.tmpdir / "web" / "client" / "dist"
@@ -1062,6 +1066,104 @@ class WebServerTestCase(unittest.TestCase):
                     start_sec=5.0,
                     end_sec=5.05,
                 )
+
+    def test_binary_png_upload_cached_effects_and_proxy_pooling(self) -> None:
+        from web.server.effects import discover_effects
+        from web.server.media import encode_rgba_png
+
+        status, headers, _ = self._request(
+            "POST", "/api/auth/setup", {"password": "pool-test-password"}
+        )
+        self.assertEqual(status, 200)
+        cookie = headers["Set-Cookie"].split(";")[0]
+
+        # 1. Direct binary Content-Type: image/png upload works alongside JSON RGBA
+        png_bytes = encode_rgba_png(3, 2, bytes([0, 255, 128, 255] * 6))
+        qs = urllib.parse.urlencode({"filename": "direct_badge.png"})
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        try:
+            conn.request(
+                "POST",
+                f"/api/effects/image/upload?{qs}",
+                body=png_bytes,
+                headers={
+                    "Cookie": cookie,
+                    "Origin": f"http://127.0.0.1:{self.port}",
+                    "Content-Type": "image/png",
+                    "Content-Length": str(len(png_bytes)),
+                },
+            )
+            resp = conn.getresponse()
+            body = json.loads(resp.read().decode("utf-8"))
+            self.assertEqual(resp.status, 201)
+            self.assertEqual(body["image"]["width"], 3)
+            self.assertEqual(body["image"]["height"], 2)
+            self.assertEqual(body["image"]["sizeBytes"], len(png_bytes))
+        finally:
+            conn.close()
+
+        # 2. discover_effects includes 3d_box & game_of_life
+        fx_list = discover_effects(self.tmpdir)
+        fx_by_id = {e["id"]: e for e in fx_list}
+        self.assertIn("3d_box", fx_by_id)
+        self.assertIn("game_of_life", fx_by_id)
+
+        # 3. Proxy keep-alive pool reuses HTTP/1.1 connection across sequential GETs
+        remote_dir = Path(tempfile.mkdtemp(prefix="led-matrix-pool-remote-"))
+        try:
+            shutil.copy2(REPO_ROOT / "default_config.json", remote_dir / "default_config.json")
+            shutil.copytree(
+                REPO_ROOT / "src" / "effects",
+                remote_dir / "src" / "effects",
+                ignore=shutil.ignore_patterns("_uploads"),
+            )
+            remote_server = create_server(
+                host="127.0.0.1",
+                port=0,
+                repo_root=remote_dir,
+                env_password="remote-pool-secret",
+            )
+            t = threading.Thread(target=remote_server.serve_forever, daemon=True)
+            t.start()
+            try:
+                rport = remote_server.server_address[1]
+                rurl = f"http://127.0.0.1:{rport}"
+                s, _, added = self._request(
+                    "POST",
+                    "/api/targets",
+                    {"name": "Pool Pi", "url": rurl},
+                    cookie=cookie,
+                )
+                self.assertEqual(s, 201)
+                rid = added["target"]["id"]
+                s, _, _ = self._request(
+                    "POST",
+                    f"/api/targets/{rid}/login",
+                    {"password": "remote-pool-secret"},
+                    cookie=cookie,
+                )
+                self.assertEqual(s, 200)
+                s, _, _ = self._request(
+                    "POST", "/api/targets/active", {"targetId": rid}, cookie=cookie
+                )
+                self.assertEqual(s, 200)
+
+                for _ in range(3):
+                    s, _, cfg_body = self._request("GET", "/api/config", cookie=cookie)
+                    self.assertEqual(s, 200)
+                    self.assertIn("config", cfg_body)
+
+                pool_bucket = self.server.app_ctx.targets._pool._idle.get(rurl, [])
+                self.assertGreaterEqual(len(pool_bucket), 1)
+
+                s, _, _ = self._request("DELETE", f"/api/targets/{rid}", cookie=cookie)
+                self.assertEqual(s, 200)
+                self.assertEqual(self.server.app_ctx.targets._pool._idle.get(rurl), None)
+            finally:
+                remote_server.shutdown()
+                remote_server.server_close()
+        finally:
+            shutil.rmtree(remote_dir, ignore_errors=True)
 
 
 if __name__ == "__main__":

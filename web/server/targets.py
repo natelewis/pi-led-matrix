@@ -22,6 +22,8 @@ from pathlib import Path
 from typing import Any, BinaryIO, Dict, List, Optional, Tuple
 from urllib.parse import urlparse
 
+from .io_utils import atomic_write_json
+
 
 LOCAL_TARGET_ID = "local"
 SESSION_COOKIE_NAME = "led_matrix_session"
@@ -29,6 +31,8 @@ PROXY_CONNECT_TIMEOUT = 8.0
 PROXY_GIT_TIMEOUT = 300.0
 PROXY_UPLOAD_TIMEOUT = 310.0
 TEST_TIMEOUT = 4.0
+PROXY_POOL_MAX_PER_ORIGIN = 4
+PROXY_POOL_IDLE_TTL = 45.0
 MAX_CONTROL_RESP_BYTES = 1_048_576  # 1 MiB cap for control/auth responses
 MAX_PROXY_BODY_BYTES = 10_485_760  # 10 MiB for non-video proxied requests
 MAX_PROXY_VIDEO_BYTES = 250 * 1024 * 1024  # 250 MiB for proxied video uploads
@@ -147,13 +151,87 @@ def _parse_connection_nominated_headers(resp: http.client.HTTPResponse) -> set[s
     return nominated
 
 
+class _OriginConnectionPool:
+    """Thread-safe keep-alive HTTP/1.1 connection pool keyed by remote base URL."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._idle: Dict[str, List[Tuple[http.client.HTTPConnection, str, float]]] = {}
+
+    def acquire(
+        self, base_url: str, *, timeout: float
+    ) -> Tuple[http.client.HTTPConnection, str, bool]:
+        """Return (conn, netloc, reused). Caller must release() or close()."""
+        now = time.monotonic()
+        with self._lock:
+            bucket = self._idle.get(base_url)
+            while bucket:
+                conn, netloc, ts = bucket.pop()
+                if (now - ts) <= PROXY_POOL_IDLE_TTL and conn.sock is not None:
+                    try:
+                        conn.timeout = timeout
+                        conn.sock.settimeout(timeout)
+                        return conn, netloc, True
+                    except OSError:
+                        pass
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+        conn, netloc = _open_connection(base_url, timeout=timeout)
+        return conn, netloc, False
+
+    def release(
+        self, base_url: str, conn: http.client.HTTPConnection, netloc: str
+    ) -> None:
+        if conn.sock is None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+            return
+        with self._lock:
+            bucket = self._idle.setdefault(base_url, [])
+            if len(bucket) < PROXY_POOL_MAX_PER_ORIGIN:
+                bucket.append((conn, netloc, time.monotonic()))
+                return
+        try:
+            conn.close()
+        except Exception:
+            pass
+
+    def close_origin(self, base_url: str) -> None:
+        with self._lock:
+            bucket = self._idle.pop(base_url, [])
+        for conn, _, _ in bucket:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+    def close_all(self) -> None:
+        with self._lock:
+            all_buckets = list(self._idle.values())
+            self._idle.clear()
+        for bucket in all_buckets:
+            for conn, _, _ in bucket:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+
+
 class TargetManager:
     """Thread-safe registry of remote Pi targets and their server-side session cookies."""
 
     def __init__(self, targets_file: Path) -> None:
         self.targets_file = targets_file
         self._lock = threading.Lock()
+        self._pool = _OriginConnectionPool()
         self._state = self._load_state()
+
+    def close(self) -> None:
+        self._pool.close_all()
 
     def _load_state(self) -> Dict[str, Any]:
         if self.targets_file.is_file():
@@ -191,19 +269,7 @@ class TargetManager:
         return {"activeTargetId": LOCAL_TARGET_ID, "targets": []}
 
     def _persist_locked(self) -> None:
-        self.targets_file.parent.mkdir(parents=True, exist_ok=True)
-        payload = json.dumps(self._state, indent=2, allow_nan=False) + "\n"
-        tmp_path = self.targets_file.with_name(
-            f".{self.targets_file.name}.{secrets.token_hex(6)}.tmp"
-        )
-        fd = os.open(str(tmp_path), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                handle.write(payload)
-            os.replace(tmp_path, self.targets_file)
-        except Exception:
-            tmp_path.unlink(missing_ok=True)
-            raise
+        atomic_write_json(self.targets_file, self._state, mode=0o600, indent=2)
 
     def _public_target(self, entry: Dict[str, Any]) -> Dict[str, Any]:
         return {
@@ -290,17 +356,23 @@ class TargetManager:
     def delete_target(self, target_id: str) -> bool:
         if target_id == LOCAL_TARGET_ID:
             raise ValueError("Cannot delete the built-in Local Machine target.")
+        removed_url: Optional[str] = None
         with self._lock:
-            before = len(self._state["targets"])
-            self._state["targets"] = [
-                t for t in self._state["targets"] if t["id"] != target_id
-            ]
-            if len(self._state["targets"]) == before:
+            remaining = []
+            for t in self._state["targets"]:
+                if t["id"] == target_id:
+                    removed_url = t.get("url")
+                else:
+                    remaining.append(t)
+            if removed_url is None:
                 return False
+            self._state["targets"] = remaining
             if self._state.get("activeTargetId") == target_id:
                 self._state["activeTargetId"] = LOCAL_TARGET_ID
             self._persist_locked()
-            return True
+        if removed_url:
+            self._pool.close_origin(removed_url)
+        return True
 
     def set_active_target(self, target_id: str) -> Dict[str, Any]:
         with self._lock:
@@ -470,6 +542,7 @@ class TargetManager:
     ) -> None:
         """Stream an HTTP request to the active remote Pi and stream the response back."""
         if (req_headers.get("Transfer-Encoding") or "").strip():
+            handler.close_connection = True
             handler.send_json(
                 {"error": "Chunked transfer encoding is not supported by the proxy."},
                 status=HTTPStatus.LENGTH_REQUIRED,
@@ -503,48 +576,74 @@ class TargetManager:
             if is_video_upload
             else (PROXY_GIT_TIMEOUT if is_git_op else PROXY_CONNECT_TIMEOUT)
         )
-        conn, netloc = _open_connection(target["url"], timeout=timeout)
 
         token = target.get("sessionToken", "")
-        out_headers: Dict[str, str] = {
-            "Host": netloc,
+        base_out_headers: Dict[str, str] = {
             "Origin": target["url"],
             "X-Led-Matrix-Proxy": "1",
+            "Connection": "keep-alive",
         }
         if token:
-            out_headers["Cookie"] = f"{SESSION_COOKIE_NAME}={token}"
+            base_out_headers["Cookie"] = f"{SESSION_COOKIE_NAME}={token}"
 
-        for header_name in ("Content-Type", "Range", "Accept", "If-None-Match"):
+        for header_name in ("Content-Type", "Range", "Accept"):
             val = req_headers.get(header_name)
             if val:
-                out_headers[header_name] = val
+                base_out_headers[header_name] = val
 
         if content_length > 0:
-            out_headers["Content-Length"] = str(content_length)
+            base_out_headers["Content-Length"] = str(content_length)
         elif method in ("POST", "PUT", "DELETE"):
-            out_headers["Content-Length"] = "0"
+            base_out_headers["Content-Length"] = "0"
 
+        can_retry_stale = content_length == 0 and method in ("GET", "HEAD")
         headers_sent = False
+        conn: Optional[http.client.HTTPConnection] = None
+        netloc = ""
+        reusable = False
+
         try:
-            conn.putrequest(method, raw_path_and_query, skip_host=True)
-            for key, val in out_headers.items():
-                conn.putheader(key, val)
-            conn.endheaders()
+            resp: Optional[http.client.HTTPResponse] = None
+            for attempt in range(2):
+                conn, netloc, reused = self._pool.acquire(target["url"], timeout=timeout)
+                try:
+                    conn.putrequest(method, raw_path_and_query, skip_host=True)
+                    conn.putheader("Host", netloc)
+                    for key, val in base_out_headers.items():
+                        conn.putheader(key, val)
+                    conn.endheaders()
 
-            remaining = content_length
-            while remaining > 0:
-                chunk = body_stream.read(min(65536, remaining))
-                if not chunk:
-                    # Client disconnected mid-body — abort upstream instead of waiting 310s
-                    return
-                conn.send(chunk)
-                remaining -= len(chunk)
+                    remaining = content_length
+                    while remaining > 0:
+                        chunk = body_stream.read(min(65536, remaining))
+                        if not chunk:
+                            # Client disconnected mid-body — abort upstream
+                            handler.close_connection = True
+                            return
+                        conn.send(chunk)
+                        remaining -= len(chunk)
+                    handler._body_consumed = True
 
-            resp = conn.getresponse()
+                    resp = conn.getresponse()
+                    break
+                except (
+                    http.client.RemoteDisconnected,
+                    http.client.BadStatusLine,
+                    ConnectionResetError,
+                    BrokenPipeError,
+                ):
+                    conn.close()
+                    conn = None
+                    if attempt == 0 and reused and can_retry_stale:
+                        continue
+                    raise
+
+            assert resp is not None and conn is not None
 
             # Intercept remote 401 so we do NOT log out the user's local Studio session
             if resp.status == 401:
                 resp.read(MAX_CONTROL_RESP_BYTES)
+                reusable = not resp.will_close
                 self.clear_target_session(target["id"], expected_token=token)
                 handler.send_json(
                     {
@@ -569,14 +668,22 @@ class TargetManager:
                 "referrer-policy",
             }
 
+            forwarded_headers = [
+                (key, val)
+                for key, val in resp.getheaders()
+                if key.lower() not in skip_headers
+            ]
+            has_content_length = any(k.lower() == "content-length" for k, _ in forwarded_headers)
+            if not has_content_length and resp.status not in (204, 304) and method != "HEAD":
+                # HTTP/1.1 downstream requires framing; close cleanly if upstream omitted Content-Length
+                handler.close_connection = True
+
             headers_sent = True
             handler.send_response(resp.status)
             handler._write_security_headers()
             # Prevent browser from caching identically-named media files across target switches
             handler.send_header("Cache-Control", "private, no-store")
-            for key, val in resp.getheaders():
-                if key.lower() in skip_headers:
-                    continue
+            for key, val in forwarded_headers:
                 handler.send_header(key, val)
             handler.end_headers()
 
@@ -586,6 +693,10 @@ class TargetManager:
                     if not chunk:
                         break
                     handler.wfile.write(chunk)
+            else:
+                resp.read()
+
+            reusable = not resp.will_close
         except (BrokenPipeError, ConnectionResetError):
             pass
         except (OSError, http.client.HTTPException) as exc:
@@ -605,4 +716,8 @@ class TargetManager:
                     file=sys.stderr,
                 )
         finally:
-            conn.close()
+            if conn is not None:
+                if reusable:
+                    self._pool.release(target["url"], conn, netloc)
+                else:
+                    conn.close()

@@ -14,6 +14,8 @@ from http.cookies import SimpleCookie
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
+from .io_utils import atomic_write_json
+
 
 SESSION_COOKIE_NAME = "led_matrix_session"
 SESSION_TTL_SECONDS = 60 * 60 * 24 * 7  # 7 days
@@ -88,23 +90,7 @@ class AuthManager:
 
     def _persist_state_locked(self) -> None:
         """Atomically persist auth state with 0600 permissions from creation (no TOCTOU)."""
-        self.auth_file.parent.mkdir(parents=True, exist_ok=True)
-        payload = json.dumps(self._state, indent=2, allow_nan=False) + "\n"
-        tmp_path = self.auth_file.with_name(
-            f".{self.auth_file.name}.{secrets.token_hex(6)}.tmp"
-        )
-        fd = os.open(
-            str(tmp_path),
-            os.O_WRONLY | os.O_CREAT | os.O_EXCL,
-            0o600,
-        )
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                handle.write(payload)
-            os.replace(tmp_path, self.auth_file)
-        except Exception:
-            tmp_path.unlink(missing_ok=True)
-            raise
+        atomic_write_json(self.auth_file, self._state, mode=0o600, indent=2)
 
     @property
     def is_env_managed(self) -> bool:

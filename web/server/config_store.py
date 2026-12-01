@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from .effects import discover_effects
+from .io_utils import atomic_write_json
 
 
 VALID_PINS = ("D10", "D12", "D18", "D21")
@@ -242,25 +243,8 @@ class ConfigStore:
     def save(self, payload: Any) -> Dict[str, Any]:
         """Validate and atomically write config.json."""
         normalized = self.validate(payload)
-        serialized = json.dumps(normalized, indent=4, allow_nan=False) + "\n"
         with self._lock:
-            fd, tmp_name = tempfile.mkstemp(
-                dir=str(self.config_path.parent),
-                prefix=".config.json.",
-                suffix=".tmp",
-            )
-            tmp_path = Path(tmp_name)
-            try:
-                with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                    handle.write(serialized)
-                try:
-                    os.chmod(tmp_path, 0o664)
-                except OSError:
-                    pass
-                os.replace(tmp_path, self.config_path)
-            except Exception:
-                tmp_path.unlink(missing_ok=True)
-                raise
+            atomic_write_json(self.config_path, normalized, mode=0o664, indent=4)
         return self.load()
 
     def reset_to_defaults(self) -> Dict[str, Any]:

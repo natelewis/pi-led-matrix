@@ -24,6 +24,7 @@ VIDEO_EXTENSIONS = {".mp4", ".mov", ".avi", ".mkv", ".webm", ".m4v"}
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 UPLOADS_DIRNAME = "_uploads"
 MAX_DIMENSION = 1024
+MAX_PNG_UPLOAD_BYTES = 10 * 1024 * 1024  # 10 MiB
 MAX_VIDEO_UPLOAD_BYTES = 250 * 1024 * 1024  # 250 MiB
 
 _PROBE_CACHE_LOCK = threading.Lock()
@@ -172,26 +173,9 @@ class ImageMediaStore:
             uploads_only=uploads_only,
         )
 
-    def save_uploaded_rgba(
-        self,
-        *,
-        filename: str,
-        width: int,
-        height: int,
-        rgba_base64: str,
+    def _write_png_bytes(
+        self, *, filename: str, width: int, height: int, png_bytes: bytes
     ) -> Dict[str, Any]:
-        if isinstance(width, bool) or not isinstance(width, int) or not (1 <= width <= MAX_DIMENSION):
-            raise ValueError(f"width must be an integer between 1 and {MAX_DIMENSION}.")
-        if isinstance(height, bool) or not isinstance(height, int) or not (1 <= height <= MAX_DIMENSION):
-            raise ValueError(f"height must be an integer between 1 and {MAX_DIMENSION}.")
-
-        try:
-            rgba_bytes = base64.b64decode(rgba_base64, validate=True)
-        except (ValueError, binascii.Error) as exc:
-            raise ValueError("Invalid base64 RGBA image data.") from exc
-
-        png_bytes = encode_rgba_png(width, height, rgba_bytes)
-
         with self._lock:
             self.uploads_dir.mkdir(parents=True, exist_ok=True)
             slug = sanitize_slug(filename)
@@ -225,6 +209,43 @@ class ImageMediaStore:
             "width": width,
             "height": height,
         }
+
+    def save_uploaded_png(self, *, filename: str, png_bytes: bytes) -> Dict[str, Any]:
+        """Validate and persist a browser-encoded binary PNG image directly."""
+        if not png_bytes or len(png_bytes) > MAX_PNG_UPLOAD_BYTES:
+            raise ValueError("PNG upload is empty or exceeds maximum allowed size.")
+        dims = inspect_png_header(png_bytes)
+        if dims is None:
+            raise ValueError("Uploaded file is not a valid PNG image.")
+        width, height, _color_type = dims
+        if not (1 <= width <= MAX_DIMENSION and 1 <= height <= MAX_DIMENSION):
+            raise ValueError(f"PNG dimensions must be between 1 and {MAX_DIMENSION}.")
+        return self._write_png_bytes(
+            filename=filename, width=width, height=height, png_bytes=png_bytes
+        )
+
+    def save_uploaded_rgba(
+        self,
+        *,
+        filename: str,
+        width: int,
+        height: int,
+        rgba_base64: str,
+    ) -> Dict[str, Any]:
+        if isinstance(width, bool) or not isinstance(width, int) or not (1 <= width <= MAX_DIMENSION):
+            raise ValueError(f"width must be an integer between 1 and {MAX_DIMENSION}.")
+        if isinstance(height, bool) or not isinstance(height, int) or not (1 <= height <= MAX_DIMENSION):
+            raise ValueError(f"height must be an integer between 1 and {MAX_DIMENSION}.")
+
+        try:
+            rgba_bytes = base64.b64decode(rgba_base64, validate=True)
+        except (ValueError, binascii.Error) as exc:
+            raise ValueError("Invalid base64 RGBA image data.") from exc
+
+        png_bytes = encode_rgba_png(width, height, rgba_bytes)
+        return self._write_png_bytes(
+            filename=filename, width=width, height=height, png_bytes=png_bytes
+        )
 
     def delete_upload(self, rel_file: str) -> bool:
         target = self.resolve_image_path(rel_file, uploads_only=False)
