@@ -3,7 +3,7 @@
 # 3 January 2023
 #
 
-from PIL import ImageFont
+from lib.led_text import fit_font_size, load_font
 
 FONT_FILE = "dosis.ttf"
 
@@ -34,20 +34,6 @@ def build_border(max_x, max_y):
     return coords, (left, top, right, bottom)
 
 
-def fit_font_size(text, max_w, max_h, font_path):
-    """pick the largest font size that fits inside max_w x max_h"""
-    best = 4
-    for size in range(4, max(5, max_h * 2)):
-        bbox = ImageFont.truetype(font_path, size).getbbox(text)
-        width = bbox[2] - bbox[0]
-        height = bbox[3] - bbox[1]
-        if width <= max_w and height <= max_h:
-            best = size
-        else:
-            break
-    return best
-
-
 def layout_text(bounds, max_x, max_y):
     """compute font sizes and centered positions for 'The BEVERLY'"""
     left, top, right, bottom = bounds
@@ -55,13 +41,12 @@ def layout_text(bounds, max_x, max_y):
     inner_w = max(8, (right - left) - 2 * pad)
     inner_h = max(8, (bottom - top) - 2 * pad)
 
-    font_path = "./fonts/" + FONT_FILE
-    title_size = fit_font_size("BEVERLY", inner_w, int(inner_h * 0.65), font_path)
-    sub_fit = fit_font_size("The", inner_w, int(inner_h * 0.3), font_path)
+    title_size = fit_font_size("BEVERLY", inner_w, int(inner_h * 0.65), FONT_FILE)
+    sub_fit = fit_font_size("The", inner_w, int(inner_h * 0.3), FONT_FILE)
     sub_size = max(4, min(title_size // 2, sub_fit))
 
-    sub_box = ImageFont.truetype(font_path, sub_size).getbbox("The")
-    title_box = ImageFont.truetype(font_path, title_size).getbbox("BEVERLY")
+    sub_box = load_font(FONT_FILE, sub_size).getbbox("The")
+    title_box = load_font(FONT_FILE, title_size).getbbox("BEVERLY")
     gap = max(1, inner_h // 16)
     total_h = (sub_box[3] - sub_box[1]) + gap + (title_box[3] - title_box[1])
 

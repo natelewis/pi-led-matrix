@@ -171,33 +171,55 @@ class MatrixDrawingTestCase(unittest.TestCase):
     def test_live_matrix_applies_color_order_across_primitives(self):
         lm = self._new_live()
         prev_order = self.matrix_main.color_order
+        prev_color = self.matrix_main.color
+        prev_contrast = self.matrix_main.contrast
+        displayed = []
+
+        class _FakeBuf:
+            def __init__(self):
+                self.last = None
+
+            def image(self, img):
+                self.last = np.array(img)
+
+            def display(self):
+                displayed.append(self.last.copy())
+
+        lm.buffers = [_FakeBuf()]
+        lm.panel_width = self.w
+        lm._last_mirror_time = 0.0
         try:
             self.matrix_main.color_order = "bgr"
+            self.matrix_main.color = 1.0
+            self.matrix_main.contrast = 1.0
 
             lm.gradient((10, 20, 30), (40, 50, 60))
-            self.assertEqual(tuple(lm.frame[0, 0]), (30, 20, 10))
-            self.assertEqual(tuple(lm.frame[-1, 0]), (60, 50, 40))
+            # Internal frame stays canonical RGB; show() swaps channels once at hardware output
+            self.assertEqual(tuple(lm.frame[0, 0]), (10, 20, 30))
+            lm.show(delay_ms=0)
+            self.assertEqual(tuple(displayed[-1][0, 0]), (30, 20, 10))
+            self.assertEqual(tuple(displayed[-1][-1, 0]), (60, 50, 40))
 
             lm.frame[:] = 0
             lm.ellipse((30, 15), (10, 5), 0, (10, 20, 30), -1)
-            self.assertEqual(tuple(lm.frame[15, 30]), (30, 20, 10))
-
             lm.add_pixel((30, 15), (5, 10, 15))
-            self.assertEqual(tuple(lm.frame[15, 30]), (45, 30, 15))
-
             lm.polyfill([(60, 10), (80, 10), (70, 30)], (100, 150, 200))
-            self.assertEqual(tuple(lm.frame[16, 70]), (200, 150, 100))
-
             lm.sprite(["x"], (2, 2), {"x": (11, 22, 33)})
-            self.assertEqual(tuple(lm.frame[2, 2]), (33, 22, 11))
+            lm.show(delay_ms=0)
+            self.assertEqual(tuple(displayed[-1][15, 30]), (45, 30, 15))
+            self.assertEqual(tuple(displayed[-1][16, 70]), (200, 150, 100))
+            self.assertEqual(tuple(displayed[-1][2, 2]), (33, 22, 11))
 
             lm.frame[:] = 0
             lm.neon_text("A", y_center=36, rgb_color=(255, 0, 0), glow=None, font="pixel_5x7")
-            # Red (255, 0, 0) swapped to bgr -> blue channel (index 2) is brightest
-            self.assertEqual(int(lm.frame[:, :, 0].max()), 0)
-            self.assertEqual(int(lm.frame[:, :, 2].max()), 255)
+            lm.show(delay_ms=0)
+            # Red (255, 0, 0) swapped to bgr -> blue channel (index 2) is brightest on hardware
+            self.assertEqual(int(displayed[-1][:, :, 0].max()), 0)
+            self.assertEqual(int(displayed[-1][:, :, 2].max()), 255)
         finally:
             self.matrix_main.color_order = prev_order
+            self.matrix_main.color = prev_color
+            self.matrix_main.contrast = prev_contrast
 
 
 if __name__ == "__main__":

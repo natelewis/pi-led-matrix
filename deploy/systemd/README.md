@@ -31,7 +31,7 @@ sudo systemctl enable --now pi-led-matrix-web.service
 sudo systemctl enable --now pi-led-matrix.service
 ```
 
-> **Note on Stop / Start with GPIO hardware:** Because NeoPixel GPIO requires `root`, `pi-led-matrix.service` runs as `root` while `pi-led-matrix-web.service` runs as `pi`. Live **Skip**, **Play Now**, **Live Mirror**, and **Save Config** hot-reload work out of the box across both services. If you click **Stop** in Studio, `pi-led-matrix.service` exits cleanly (`0`); to restart it from the Pi run `sudo systemctl start pi-led-matrix.service` (or switch the service to `Restart=always` / add a narrow `sudoers` rule if you want automatic restart).
+> **Note on Stop / Start with GPIO hardware:** Because NeoPixel GPIO requires `root`, `pi-led-matrix.service` runs as `root` with `--daemon` while `pi-led-matrix-web.service` runs as `pi`. Clicking **Stop** in Studio blanks all LEDs and puts the root daemon into an idle standby state; clicking **Start**, **Play Now**, or **Skip** wakes it immediately over IPC with no `sudo` or cold-start delay. Live **Save Config** hot-reload and **Live Mirror** also work seamlessly across both services.
 
 5. Check status and logs:
 

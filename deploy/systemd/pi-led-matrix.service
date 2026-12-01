@@ -9,7 +9,7 @@ User=root
 Group=pi
 UMask=0002
 WorkingDirectory=/home/pi/pi-led-matrix
-ExecStart=/home/pi/pi-led-matrix/.venv/bin/python /home/pi/pi-led-matrix/src/load_playlist.py
+ExecStart=/home/pi/pi-led-matrix/.venv/bin/python /home/pi/pi-led-matrix/src/load_playlist.py --daemon
 Restart=on-failure
 RestartSec=3
 Environment=PYTHONUNBUFFERED=1

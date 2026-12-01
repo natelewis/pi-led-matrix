@@ -87,11 +87,6 @@ def run(matrix, config):
     if not math.isfinite(speed) or speed <= 0 or speed > 16.0:
         speed = 1.0
 
-    color_order = config.get("color_order", "rgb").lower()
-    channel_order = (
-        [CHANNEL_INDEX[ch] for ch in color_order] if color_order != "rgb" else None
-    )
-
     cap = cv2.VideoCapture(video_file)
     if not cap.isOpened():
         raise RuntimeError(f"Unable to open video file: {video_file}")
@@ -147,8 +142,6 @@ def run(matrix, config):
                     )
 
                 frame_rgb = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB)
-                if channel_order is not None:
-                    frame_rgb = frame_rgb[:, :, channel_order]
 
                 # Pace to the frame's real presentation timestamp before displaying
                 _wait_until(matrix, target_time)

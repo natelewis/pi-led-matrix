@@ -2,41 +2,25 @@
 
 from __future__ import annotations
 
-import hashlib
-import json
 import os
-import struct
 import subprocess
 import sys
-import tempfile
 import threading
 import time
-import uuid
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
+
+from src.lib import runtime_ipc
 
 from .config_store import is_safe_relative_media_path
 from .effects import discover_effects
 
 
-RUNTIME_DIRNAME = "_runtime"
-STATE_FILENAME = "state.json"
-COMMAND_FILENAME = "command.json"
-FRAME_FILENAME = "frame.bin"
-MIRROR_LEASE_FILENAME = "mirror.lease"
 LOG_FILENAME = "playlist.log"
 HEARTBEAT_STALE_SECONDS = 12.0
-FRAME_STALE_SECONDS = 6.0
-MAX_MIRROR_DIMENSION = 1024
-MAX_MIRROR_BYTES = 4 + MAX_MIRROR_DIMENSION * MAX_MIRROR_DIMENSION * 3
-
-
-def _resolve_mirror_dir(repo_root: Path) -> Path:
-    shm = Path("/dev/shm")
-    if shm.is_dir() and os.access(shm, os.W_OK | os.X_OK):
-        digest = hashlib.sha256(str(repo_root.resolve()).encode("utf-8")).hexdigest()[:12]
-        return shm / f"pi-led-matrix-{digest}"
-    return repo_root / RUNTIME_DIRNAME
+FRAME_STALE_SECONDS = runtime_ipc.FRAME_STALE_SECONDS
+MAX_MIRROR_DIMENSION = runtime_ipc.MAX_MIRROR_DIMENSION
+MAX_MIRROR_BYTES = runtime_ipc.MAX_MIRROR_BYTES
 
 
 def _pid_alive(pid: int, updated_at: float) -> bool:
@@ -51,75 +35,36 @@ def _pid_alive(pid: int, updated_at: float) -> bool:
     except ProcessLookupError:
         return False
     except PermissionError:
-        # e.g. `sudo make playlist` running as root on Raspberry Pi
+        # e.g. `sudo make playlist` or root systemd service on Raspberry Pi
         return updated_at > 0 and (time.time() - updated_at) < HEARTBEAT_STALE_SECONDS
     except OSError:
         return False
 
 
 class PlaybackController:
-    """Thread-safe controller for the local playlist runner and _runtime IPC."""
+    """Thread-safe controller for the local playlist runner and shared runtime_ipc."""
 
     def __init__(self, repo_root: Path) -> None:
         self.repo_root = repo_root.resolve()
-        self.runtime_dir = self.repo_root / RUNTIME_DIRNAME
-        self.state_path = self.runtime_dir / STATE_FILENAME
-        self.command_path = self.runtime_dir / COMMAND_FILENAME
-        self.mirror_dir = _resolve_mirror_dir(self.repo_root)
-        self.frame_path = self.mirror_dir / FRAME_FILENAME
-        self.mirror_lease_path = self.mirror_dir / MIRROR_LEASE_FILENAME
+        self.runtime_dir = runtime_ipc.get_runtime_dir(self.repo_root)
+        self.state_path = self.runtime_dir / runtime_ipc.STATE_FILENAME
+        self.command_path = self.runtime_dir / runtime_ipc.COMMAND_FILENAME
+        self.mirror_dir = runtime_ipc.get_mirror_dir(self.repo_root)
+        self.frame_path = runtime_ipc.get_frame_path(self.repo_root)
+        self.mirror_lease_path = runtime_ipc.get_mirror_lease_path(self.repo_root)
         self.log_path = self.runtime_dir / LOG_FILENAME
         self._lock = threading.Lock()
         self._proc: Optional[subprocess.Popen[bytes]] = None
         self._log_handle: Optional[Any] = None
 
-    def _atomic_write_json_locked(self, path: Path, payload: Dict[str, Any]) -> None:
+    def _send_command_locked(self, action: str, **extra: Any) -> Dict[str, Any]:
         try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            fd, tmp_name = tempfile.mkstemp(
-                dir=str(path.parent), prefix=f".{path.name}.", suffix=".tmp"
-            )
-            tmp_path = Path(tmp_name)
-            try:
-                with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                    json.dump(payload, handle, indent=2, allow_nan=False)
-                    handle.write("\n")
-                try:
-                    os.chmod(tmp_path, 0o664)
-                except OSError:
-                    pass
-                os.replace(tmp_path, path)
-            except Exception:
-                tmp_path.unlink(missing_ok=True)
-                raise
+            return runtime_ipc.write_command(action, repo_root=self.repo_root, **extra)
         except PermissionError as exc:
             raise RuntimeError(
                 "Permission denied writing to _runtime/. If `make playlist` was started "
                 "with sudo, ensure _runtime/ is writable by the web server user."
             ) from exc
-
-    def _read_state_file(self) -> Optional[Dict[str, Any]]:
-        if not self.state_path.is_file():
-            return None
-        try:
-            data = json.loads(self.state_path.read_text(encoding="utf-8"))
-            return data if isinstance(data, dict) else None
-        except (OSError, json.JSONDecodeError):
-            return None
-
-    def _send_command_locked(self, action: str, **extra: Any) -> Dict[str, Any]:
-        cmd = {
-            "id": uuid.uuid4().hex,
-            "action": action,
-            "createdAt": time.time(),
-            **extra,
-        }
-        self._atomic_write_json_locked(self.command_path, cmd)
-        return cmd
-
-    def _send_command(self, action: str, **extra: Any) -> Dict[str, Any]:
-        with self._lock:
-            return self._send_command_locked(action, **extra)
 
     def _validate_effect_request(
         self, effect: Any, config: Any
@@ -147,9 +92,10 @@ class PlaybackController:
         return index
 
     def _resolve_python_executable(self) -> str:
-        venv_python = self.repo_root / ".venv" / "bin" / "python"
-        if venv_python.is_file() and os.access(venv_python, os.X_OK):
-            return str(venv_python)
+        for venv_name in (".venv", "venv"):
+            venv_python = self.repo_root / venv_name / "bin" / "python"
+            if venv_python.is_file() and os.access(venv_python, os.X_OK):
+                return str(venv_python)
         return sys.executable
 
     def _cleanup_finished_proc_locked(self) -> None:
@@ -175,12 +121,19 @@ class PlaybackController:
         except OSError:
             return None
 
+    def _is_idle_daemon_alive_locked(self, state: Optional[Dict[str, Any]]) -> bool:
+        if not state or not state.get("daemon"):
+            return False
+        state_pid = int(state.get("pid") or 0)
+        updated_at = float(state.get("updatedAt") or 0.0)
+        return state.get("status") == "stopped" and _pid_alive(state_pid, updated_at)
+
     def _get_status_locked(self) -> Dict[str, Any]:
         self._cleanup_finished_proc_locked()
         managed_running = self._proc is not None and self._proc.poll() is None
         managed_pid = self._proc.pid if managed_running and self._proc else None
 
-        state = self._read_state_file()
+        state = runtime_ipc.read_state(self.repo_root)
         state_active = False
         pid = managed_pid
         managed = managed_running
@@ -273,6 +226,7 @@ class PlaybackController:
         elif index is not None:
             validated_index = self._validate_index(index)
 
+        woke_daemon = False
         with self._lock:
             status = self._get_status_locked()
             if status["running"]:
@@ -284,33 +238,50 @@ class PlaybackController:
                     self._send_command_locked("jump", index=validated_index)
                 return self._get_status_locked()
 
-            script_path = self.repo_root / "src" / "load_playlist.py"
-            if not script_path.is_file():
-                raise RuntimeError("src/load_playlist.py not found in repository.")
+            # If a systemd/root daemon is alive in idle-stopped state, wake it via IPC
+            state = runtime_ipc.read_state(self.repo_root)
+            if self._is_idle_daemon_alive_locked(state):
+                if validated_effect is not None:
+                    self._send_command_locked(
+                        "play_effect", effect=validated_effect, config=validated_config
+                    )
+                elif validated_index is not None:
+                    self._send_command_locked("jump", index=validated_index)
+                else:
+                    self._send_command_locked("resume")
+                woke_daemon = True
+            else:
+                script_path = self.repo_root / "src" / "load_playlist.py"
+                if not script_path.is_file():
+                    raise RuntimeError("src/load_playlist.py not found in repository.")
 
-            if validated_effect is not None:
-                self._send_command_locked(
-                    "play_effect", effect=validated_effect, config=validated_config
+                if validated_effect is not None:
+                    self._send_command_locked(
+                        "play_effect", effect=validated_effect, config=validated_config
+                    )
+                elif validated_index is not None:
+                    self._send_command_locked("jump", index=validated_index)
+
+                python_bin = self._resolve_python_executable()
+                self.runtime_dir.mkdir(parents=True, exist_ok=True)
+                self._cleanup_finished_proc_locked()
+                self._log_handle = self.log_path.open("wb")
+                env = dict(os.environ)
+                env.setdefault("PYTHONUNBUFFERED", "1")
+                proc = subprocess.Popen(
+                    [python_bin, str(script_path)],
+                    cwd=str(self.repo_root),
+                    stdout=self._log_handle,
+                    stderr=subprocess.STDOUT,
+                    env=env,
                 )
-            elif validated_index is not None:
-                self._send_command_locked("jump", index=validated_index)
+                self._proc = proc
 
-            python_bin = self._resolve_python_executable()
-            self.runtime_dir.mkdir(parents=True, exist_ok=True)
-            self._cleanup_finished_proc_locked()
-            self._log_handle = self.log_path.open("wb")
-            env = dict(os.environ)
-            env.setdefault("PYTHONUNBUFFERED", "1")
-            proc = subprocess.Popen(
-                [python_bin, str(script_path)],
-                cwd=str(self.repo_root),
-                stdout=self._log_handle,
-                stderr=subprocess.STDOUT,
-                env=env,
-            )
-            self._proc = proc
+        if woke_daemon:
+            time.sleep(0.25)
+            return self.get_status()
 
-        # Briefly verify it didn't immediately crash on import/startup
+        # Briefly verify newly spawned process didn't immediately crash on import/startup
         time.sleep(0.25)
         with self._lock:
             if self._proc is proc and proc.poll() is not None:
@@ -376,67 +347,23 @@ class PlaybackController:
         return self.start(effect=validated_effect, config=validated_config)
 
     def notify_config_updated(self) -> None:
-        """Notify any live runner of config.json changes (non-destructive reload)."""
+        """Notify any live runner (including an idle daemon) of config.json changes."""
         with self._lock:
-            if self._get_status_locked()["running"]:
+            status = self._get_status_locked()
+            state = runtime_ipc.read_state(self.repo_root)
+            if status["running"] or self._is_idle_daemon_alive_locked(state):
                 try:
                     self._send_command_locked("reload")
                 except RuntimeError:
                     pass
 
-    def _touch_mirror_lease(self) -> None:
-        try:
-            self.mirror_dir.mkdir(parents=True, exist_ok=True)
-            try:
-                os.chmod(self.mirror_dir, 0o775)
-            except OSError:
-                pass
-            flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
-            fd = os.open(str(self.mirror_lease_path), flags, 0o664)
-            os.close(fd)
-            try:
-                os.chmod(self.mirror_lease_path, 0o664)
-            except OSError:
-                pass
-            os.utime(self.mirror_lease_path, None)
-        except OSError:
-            pass
-
     def read_frame_snapshot(self) -> Optional[Tuple[int, int, bytes, float]]:
         """Touch the live-mirror lease and return (width, height, rgb_bytes, mtime) if fresh."""
-        self._touch_mirror_lease()
-        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
-        try:
-            fd = os.open(str(self.frame_path), flags)
-        except OSError:
-            return None
-        try:
-            stat = os.fstat(fd)
-            if (time.time() - stat.st_mtime) > FRAME_STALE_SECONDS:
-                return None
-            if stat.st_size < 4 or stat.st_size > MAX_MIRROR_BYTES:
-                return None
-            with os.fdopen(fd, "rb") as handle:
-                fd = -1
-                raw = handle.read(MAX_MIRROR_BYTES + 1)
-        except OSError:
-            return None
-        finally:
-            if fd >= 0:
-                try:
-                    os.close(fd)
-                except OSError:
-                    pass
-
-        if len(raw) < 4 or len(raw) > MAX_MIRROR_BYTES:
-            return None
-        width, height = struct.unpack(">HH", raw[:4])
-        if not (1 <= width <= MAX_MIRROR_DIMENSION and 1 <= height <= MAX_MIRROR_DIMENSION):
-            return None
-        rgb = raw[4:]
-        if len(rgb) != width * height * 3:
-            return None
-        return width, height, rgb, stat.st_mtime
+        return runtime_ipc.read_frame_snapshot(
+            self.repo_root,
+            stale_seconds=FRAME_STALE_SECONDS,
+            max_dimension=MAX_MIRROR_DIMENSION,
+        )
 
     def close_log_handle(self) -> None:
         """Close the open playlist log file handle without terminating a running playlist."""

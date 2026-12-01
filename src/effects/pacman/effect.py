@@ -4,13 +4,14 @@
 # 18 July 2022 start with pacman movement
 #
 
+from lib.led_image import scale_sprite
+
 color_yellow = (255, 255, 0)
 color_black = (0, 0, 0)
 color_red = (255, 0, 0)
 color_blue = (0, 0, 255)
 color_white = (255, 255, 255)
 
-# Use the same sprite for pacman but change the color coding to animate frame by frame
 pacman_color_key = [
     {"a": color_yellow, "b": color_yellow, "c": color_yellow},
     {"a": color_yellow, "b": color_yellow, "c": color_black},
@@ -18,24 +19,22 @@ pacman_color_key = [
     {"a": color_yellow, "b": color_yellow, "c": color_black},
 ]
 
-# Draw a pacman facing right
 pacman_right = [
-    [" ", " ", " ", " ", "a", "a", "a", "a", "a", " ", " ", " ", " "],
-    [" ", " ", "a", "a", "a", "a", "a", "a", "a", "b", "b", " ", " "],
-    [" ", "a", "a", "a", "a", "a", "a", "a", "b", "b", "b", "b", " "],
-    [" ", "a", "a", "a", "a", "a", "a", "b", "b", "b", "b", "b", " "],
-    ["a", "a", "a", "a", "a", "a", "b", "b", "b", "b", "c", "c", "c"],
-    ["a", "a", "a", "a", "a", "b", "b", "c", "c", "c", "c", "c", "c"],
-    ["a", "a", "a", "a", "c", "c", "c", "c", "c", "c", "c", "c", "c"],
-    ["a", "a", "a", "a", "a", "b", "b", "c", "c", "c", "c", "c", "c"],
-    ["a", "a", "a", "a", "a", "a", "b", "b", "b", "b", "c", "c", "c"],
-    [" ", "a", "a", "a", "a", "a", "a", "b", "b", "b", "b", "b", " "],
-    [" ", "a", "a", "a", "a", "a", "a", "a", "b", "b", "b", "b", " "],
-    [" ", " ", "a", "a", "a", "a", "a", "a", "a", "b", "b", " ", " "],
-    [" ", " ", " ", " ", "a", "a", "a", "a", "a", " ", " ", " ", " "],
+    "    aaaaa    ",
+    "  aaaaaaabb  ",
+    " aaaaaaabbbb ",
+    " aaaaaabbbbb ",
+    "aaaaaabbbbccc",
+    "aaaaabbcccccc",
+    "aaaaccccccccc",
+    "aaaaabbcccccc",
+    "aaaaaabbbbccc",
+    " aaaaaabbbbb ",
+    " aaaaaaabbbb ",
+    "  aaaaaaabb  ",
+    "    aaaaa    ",
 ]
 
-# Use the same sprite for the ghost but change the colors to animate movement
 ghost_color_key = [
     {
         "a": color_red,
@@ -59,55 +58,41 @@ ghost_color_key = [
     },
 ]
 
-# Draw an agressive ghost chasing pacman
 ghost_agro = [
-    [" ", " ", " ", " ", " ", "a", "a", "a", "a", " ", " ", " ", " ", " "],
-    [" ", " ", " ", "a", "a", "a", "a", "a", "a", "a", "a", " ", " ", " "],
-    [" ", " ", "a", "a", "a", "a", "a", "a", "a", "a", "a", "a", " ", " "],
-    [" ", "a", "a", "a", "b", "b", "a", "a", "a", "a", "b", "b", "a", " "],
-    [" ", "a", "a", "b", "b", "b", "b", "a", "a", "b", "b", "b", "b", " "],
-    [" ", "a", "a", "b", "b", "c", "c", "a", "a", "b", "b", "c", "c", " "],
-    ["a", "a", "a", "b", "b", "c", "c", "a", "a", "b", "b", "c", "c", "a"],
-    ["a", "a", "a", "a", "b", "b", "a", "a", "a", "a", "b", "b", "a", "a"],
-    ["a", "a", "a", "a", "a", "a", "a", "a", "a", "a", "a", "a", "a", "a"],
-    ["a", "a", "a", "a", "a", "a", "a", "a", "a", "a", "a", "a", "a", "a"],
-    ["a", "a", "a", "a", "a", "a", "a", "a", "a", "a", "a", "a", "a", "a"],
-    ["a", "a", "a", "a", "a", "a", "a", "a", "a", "a", "a", "a", "a", "a"],
-    ["a", "a", "e", "a", "f", "a", "e", "e", "a", "f", "a", "e", "a", "a"],
-    ["f", "e", "e", "d", "f", "f", "e", "e", "f", "f", "d", "e", "e", "f"],
+    "     aaaa     ",
+    "   aaaaaaaa   ",
+    "  aaaaaaaaaa  ",
+    " aaabbaaaabba ",
+    " aabbbbaabbbb ",
+    " aabbccaabbcc ",
+    "aaabbccaabbcca",
+    "aaaabbaaaabbaa",
+    "aaaaaaaaaaaaaa",
+    "aaaaaaaaaaaaaa",
+    "aaaaaaaaaaaaaa",
+    "aaaaaaaaaaaaaa",
+    "aaeafaeeafaeaa",
+    "feedffeeffdeef",
 ]
 
-# Draw a scared ghost running away from pacman
 ghost_scared = [
-    [" ", " ", " ", " ", " ", "c", "c", "c", "c", " ", " ", " ", " ", " "],
-    [" ", " ", " ", "c", "c", "c", "c", "c", "c", "c", "c", " ", " ", " "],
-    [" ", " ", "c", "c", "c", "c", "c", "c", "c", "c", "c", "c", " ", " "],
-    [" ", "c", "c", "c", "c", "c", "c", "c", "c", "c", "c", "c", "c", " "],
-    [" ", "c", "c", "c", "c", "c", "c", "c", "c", "c", "c", "c", "c", " "],
-    [" ", "c", "c", "b", "b", "c", "c", "c", "c", "b", "b", "c", "c", " "],
-    ["c", "c", "c", "b", "b", "c", "c", "c", "c", "b", "b", "c", "c", "c"],
-    ["c", "c", "c", "c", "c", "c", "c", "c", "c", "c", "c", "c", "c", "c"],
-    ["c", "c", "c", "c", "c", "c", "c", "c", "c", "c", "c", "c", "c", "c"],
-    ["c", "c", "b", "b", "c", "c", "b", "b", "c", "c", "b", "b", "c", "c"],
-    ["c", "b", "c", "c", "b", "b", "c", "c", "b", "b", "c", "c", "b", "c"],
-    ["c", "c", "c", "c", "c", "c", "c", "c", "c", "c", "c", "c", "c", "c"],
-    ["c", "c", "g", "c", "h", "c", "g", "g", "c", "h", "c", "g", "c", "c"],
-    ["h", "g", "g", "d", "h", "h", "g", "g", "h", "h", "d", "g", "g", "h"],
+    "     cccc     ",
+    "   cccccccc   ",
+    "  cccccccccc  ",
+    " cccccccccccc ",
+    " cccccccccccc ",
+    " ccbbccccbbcc ",
+    "cccbbccccbbccc",
+    "cccccccccccccc",
+    "cccccccccccccc",
+    "ccbbccbbccbbcc",
+    "cbccbbccbbccbc",
+    "cccccccccccccc",
+    "ccgchcggchcgcc",
+    "hggdhhgghhdggh",
 ]
 
-# Reuse the right facing pacman, reverse the image to create left facing pacman
 pacman_left = [line[::-1] for line in pacman_right]
-
-
-def scale_sprite(sprite, scale):
-    """scale a 2D sprite array by an integer factor"""
-    if scale <= 1:
-        return sprite
-    return [
-        [cell for cell in row for _ in range(scale)]
-        for row in sprite
-        for _ in range(scale)
-    ]
 
 
 def build_sprites(width, height):

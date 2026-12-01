@@ -1,5 +1,6 @@
 from collections.abc import Mapping
 import math
+from pathlib import Path
 
 import cv2
 import numpy as np
@@ -23,21 +24,15 @@ def reset(rgb_color, pixel_height, pixel_width):
 
 
 def enhance(image, color, contrast):
-    """
-    Enhances the given image by adjusting its color and contrast.
-
-    Args:
-        image (numpy.ndarray): The input image as a NumPy array.
-
-    Returns:
-        numpy.ndarray: The enhanced image as a NumPy array.
-    """
+    """Adjust saturation (`color`) and `contrast` on an RGB uint8 numpy frame."""
+    if color == 1.0 and contrast == 1.0:
+        return image
     rgb_image = Image.fromarray(image, mode="RGB")
-    color_enhance = ImageEnhance.Color(rgb_image)
-    colored_image = color_enhance.enhance(color)
-    contrast_enhancer = ImageEnhance.Contrast(colored_image)
-    contrasted_image = contrast_enhancer.enhance(contrast)
-    return np.array(contrasted_image)
+    if color != 1.0:
+        rgb_image = ImageEnhance.Color(rgb_image).enhance(color)
+    if contrast != 1.0:
+        rgb_image = ImageEnhance.Contrast(rgb_image).enhance(contrast)
+    return np.array(rgb_image)
 
 
 def gradient(pixel_height, pixel_width, top_rgb, bottom_rgb, mid_rgb=None, mid_pos=0.55):
@@ -238,3 +233,31 @@ def sprite(self, sprite_map, start, color_map, scale=1, flip_x=False, centered=F
                 for py in range(y0, y1):
                     for px in range(x0, x1):
                         self.pixel((px, py), col)
+
+
+def scale_sprite(sprite_map, scale):
+    """Scale a 2D sprite (list of strings or char lists) by an integer factor."""
+    if scale <= 1:
+        return sprite_map
+    return [
+        [cell for cell in row for _ in range(scale)]
+        for row in sprite_map
+        for _ in range(scale)
+    ]
+
+
+def resolve_effect_asset(effect_dir, raw_file, label="Media"):
+    """Validate that `raw_file` resolves to an existing file inside `effect_dir`."""
+    if not isinstance(raw_file, str) or not raw_file.strip():
+        raise ValueError(f"Missing {label.lower()} file in effect config.")
+    base_dir = Path(effect_dir).resolve()
+    candidate = (base_dir / raw_file.strip()).resolve()
+    try:
+        candidate.relative_to(base_dir)
+    except ValueError as exc:
+        raise ValueError(
+            f"{label} path must reside inside the {label.lower()} effect directory."
+        ) from exc
+    if not candidate.is_file():
+        raise FileNotFoundError(f"{label} file not found: {raw_file}")
+    return candidate

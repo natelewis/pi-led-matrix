@@ -41,10 +41,9 @@ bootstrap:
 	./.venv/bin/pip install -r requirements.txt; \
 
 clean:
-	@ \
-	echo "Cleaning..."
-	rm -f *.pyc; \
-	./.venv/bin/pip uninstall -r requirements.txt -y; \
+	@echo "Cleaning Python bytecode caches..."
+	find src web -type d -name "__pycache__" -exec rm -rf {} + 2>/dev/null || true
+	find src web -type f -name "*.pyc" -delete 2>/dev/null || true
 
 lint:
 	@find ./src -type f -name "*.py" | xargs pylint
@@ -60,7 +59,7 @@ web:
 
 web-dev:
 	@trap 'kill 0' INT TERM EXIT; \
-	python3 -m web.server.app --host 127.0.0.1 --port 8080 --reload & \
+	python3 -m web.server.app --host 127.0.0.1 --port $${LED_MATRIX_WEB_PORT:-8080} --reload & \
 	cd web/client && npm run dev
 
 web-test:

@@ -1,6 +1,7 @@
 import json
 import math
 import os
+from pathlib import Path
 import sys
 import time
 import warnings
@@ -12,116 +13,73 @@ import cv2
 
 from lib import led_color, led_image, led_time, led_text, runtime_ipc
 
+REPO_ROOT = Path(__file__).resolve().parent.parent
+DEFAULT_CONFIG_PATH = REPO_ROOT / "default_config.json"
+CUSTOM_CONFIG_PATH = REPO_ROOT / "config.json"
+
 FRAME_MIRROR_INTERVAL_SEC = 0.12  # ~8 FPS max snapshot rate for Studio live mirror
-
-
-class MockBoard:  # pylint: disable=too-few-public-methods
-    """
-    A mock board class representing a virtual board.
-
-    This class provides a mock implementation of a board, specifically for use in the
-    virtual environment.
-
-    Attributes:
-        D18 (str): A string representing the D18 pin of the mock board.
-    """
-
-    D18 = "Mock D18"
-
-
-CUSTOM_CONFIG = os.path.exists("config.json")
-CONFIG = "default_config.json" if not CUSTOM_CONFIG else "config.json"
-
-print(
-    f'Using {"custom" if CUSTOM_CONFIG else "default"} config file: '
-    + os.getcwd()
-    + "/"
-    + CONFIG
-)
-
-with open(CONFIG, mode="r", encoding="utf8") as j_object:
-    cfg = json.load(j_object)
-
-# array of pixel pins for the LED matrix
-# valid values for neoPixels are "D10", "D12", "D18" or "D21"
-pixel_pins = cfg["pixel_pins"]
-
-# size of matrix - this should be the full width and height of the LED matrix
-# if using multiple pins to display more than one matrix then this should be
-# the full width and height of all the matrices
-pixel_width = cfg["pixel_width"]
-pixel_height = cfg["pixel_height"]
-
-# brightness 0 - 1
-brightness = cfg["brightness"]
-
-# contrast (1 is no change)
-contrast = cfg["contrast"]
-
-# color (1 is no change)
-color = cfg["color"]
-
-
-# alternating determines if the LED matrix is wired in a zigzag pattern
-alternating = cfg["alternating"]
-
-# framerate between renderings in milliseconds in virtual mode
-# this mimics the delay of hardware latency
-virtual_framerate = cfg["virtual_framerate"]
-
-# virtual display options (set virtual=true to force monitor mode on a Pi)
-virtual_mode = cfg.get("virtual", False) or os.environ.get("VIRTUAL_MATRIX") == "1"
-virtual_fullscreen = cfg.get("virtual_fullscreen", False)
-virtual_led_dots = cfg.get("virtual_led_dots", True)
-
-# playlists follow this format:
-# [
-#    {'effect': 'video', 'argv': ['cartoon-60x30.mp4']},
-#    {'effect': 'image', 'argv': ['josie-60x30.png']},
-#    {'effect': 'snow', 'argv': []},
-#    {'effect': 'water_ripple', 'argv':[]},
-# ]
-playlist = cfg["playlist"]
-playlist_delay = cfg["playlist_delay"]
-
-
-# config and mapping for virtual env vs pi with LED matrix
-VIRTUAL_ENV = virtual_mode
-
 VIRTUAL_SIZE_MULTIPLIER = 10
+_CHANNEL_INDEX = {"r": 0, "g": 1, "b": 2}
+
+
+def _load_merged_config():
+    """Load default_config.json merged with config.json (if present) relative to repo root."""
+    defaults = {}
+    if DEFAULT_CONFIG_PATH.is_file():
+        with DEFAULT_CONFIG_PATH.open(mode="r", encoding="utf8") as handle:
+            defaults = json.load(handle)
+
+    is_custom = CUSTOM_CONFIG_PATH.is_file()
+    active_path = CUSTOM_CONFIG_PATH if is_custom else DEFAULT_CONFIG_PATH
+    if is_custom:
+        with CUSTOM_CONFIG_PATH.open(mode="r", encoding="utf8") as handle:
+            merged = {**defaults, **json.load(handle)}
+    else:
+        merged = dict(defaults)
+    return is_custom, active_path, merged
+
+
+CUSTOM_CONFIG, _ACTIVE_CONFIG_PATH, cfg = _load_merged_config()
+CONFIG = str(_ACTIVE_CONFIG_PATH)
+
+print(f'Using {"custom" if CUSTOM_CONFIG else "default"} config file: {CONFIG}')
+
+pixel_pins = []
+pixel_width = 0
+pixel_height = 0
+brightness = 0.2
+contrast = 1.0
+color = 1.0
+alternating = True
+virtual_framerate = 75
+virtual_mode = False
+virtual_fullscreen = False
+virtual_led_dots = True
+playlist = []
+playlist_delay = 60
+color_order = "rgb"
+
+VIRTUAL_ENV = bool(cfg.get("virtual", False)) or os.environ.get("VIRTUAL_MATRIX") == "1"
 
 if not VIRTUAL_ENV:
     try:
         # live env
-        import board
-        import neopixel
-        from adafruit_pixel_framebuf import VERTICAL, PixelFramebuffer
+        import board  # type: ignore[import-not-found]
+        import neopixel  # type: ignore[import-not-found]
+        from adafruit_pixel_framebuf import (  # type: ignore[import-not-found]
+            VERTICAL,
+            PixelFramebuffer,
+        )
     except ImportError:
-        # virtual env
         VIRTUAL_ENV = True
-        # mock the board module for the virtual env
-        board = MockBoard()
-else:
-    board = MockBoard()
-
-# color rgb swap, default is string 'rgb' which does not swap any color
-color_order = "rgb" if VIRTUAL_ENV else cfg["color_order"]
 
 
-def reload_config():
-    """Reload config.json (or default_config.json) into module globals at runtime."""
-    global CUSTOM_CONFIG, CONFIG, cfg
-    global pixel_pins, pixel_width, pixel_height
+def _apply_config_globals(new_cfg):
+    global cfg, pixel_pins, pixel_width, pixel_height
     global brightness, contrast, color, alternating
     global virtual_framerate, virtual_mode, virtual_fullscreen, virtual_led_dots
     global playlist, playlist_delay, color_order
 
-    CUSTOM_CONFIG = os.path.exists("config.json")
-    CONFIG = "default_config.json" if not CUSTOM_CONFIG else "config.json"
-    with open(CONFIG, mode="r", encoding="utf8") as handle:
-        new_cfg = json.load(handle)
-
-    prev_dims = (pixel_width, pixel_height)
     cfg = new_cfg
     pixel_pins = cfg["pixel_pins"]
     pixel_width = cfg["pixel_width"]
@@ -131,12 +89,28 @@ def reload_config():
     color = cfg["color"]
     alternating = cfg["alternating"]
     virtual_framerate = cfg["virtual_framerate"]
-    virtual_mode = cfg.get("virtual", False) or os.environ.get("VIRTUAL_MATRIX") == "1"
+    virtual_mode = bool(cfg.get("virtual", False)) or os.environ.get("VIRTUAL_MATRIX") == "1"
     virtual_fullscreen = cfg.get("virtual_fullscreen", False)
     virtual_led_dots = cfg.get("virtual_led_dots", True)
     playlist = cfg["playlist"]
     playlist_delay = cfg["playlist_delay"]
-    color_order = "rgb" if VIRTUAL_ENV else cfg["color_order"]
+    raw_order = str(cfg.get("color_order", "rgb")).lower()
+    if len(raw_order) != 3 or set(raw_order) != {"r", "g", "b"}:
+        raw_order = "rgb"
+    color_order = "rgb" if VIRTUAL_ENV else raw_order
+
+
+_apply_config_globals(cfg)
+
+
+def reload_config():
+    """Reload config.json (or default_config.json) into module globals at runtime."""
+    global CUSTOM_CONFIG, CONFIG
+
+    prev_dims = (pixel_width, pixel_height)
+    CUSTOM_CONFIG, active_path, new_cfg = _load_merged_config()
+    CONFIG = str(active_path)
+    _apply_config_globals(new_cfg)
 
     return {
         "dims_changed": prev_dims != (pixel_width, pixel_height),
@@ -535,72 +509,112 @@ class VirtualMatrix(_BaseMatrix):
             remaining -= step
 
 
-def pixels(pixel_pin=board.D18):
-    if not VIRTUAL_ENV:
-        return neopixel.NeoPixel(
-            pixel_pin,
-            pixel_width * pixel_height,
-            brightness=brightness,
-            auto_write=False,
-        )
-    return None
-
-
 class LiveMatrix(_BaseMatrix):
+    """Physical Raspberry Pi WS281x LED matrix driver using canonical RGB internally."""
+
     def __init__(self):
-        self.frame = []
+        self.frame = None
         self.reset()
-        self.buffers = []  # List to hold PixelFramebuffer instances
-        self.panel_width = self.frame.shape[1] // len(pixel_pins)
-        for pin_name in pixel_pins:
-            pin = getattr(board, pin_name)
-            buffer = PixelFramebuffer(
-                neopixel.NeoPixel(
-                    pin,
-                    self.panel_width * pixel_height,
-                    brightness=brightness,
-                    auto_write=False,
-                ),
-                self.panel_width,
-                pixel_height,
-                orientation=VERTICAL,
-                alternating=alternating,
-            )
-            self.buffers.append(buffer)
         self.start_time = led_time.get_start_time()
         self._last_mirror_time = 0.0
+        self._interrupt_check = None
+        self._last_interrupt_poll = 0.0
+        self._interrupted = False
+        self._neopixels = []
+        self.buffers = []
+        self.panel_width = 0
+        self._hw_signature = None
+        self._init_buffers()
 
-    def _map_color(self, rgb_color):
-        return led_color.swap_colors(led_color.clamp_rgb(rgb_color), color_order)
+    def _current_hw_signature(self):
+        return (tuple(pixel_pins), pixel_width, pixel_height, brightness, alternating)
+
+    def _init_buffers(self):
+        if not pixel_pins:
+            raise ValueError("pixel_pins must contain at least one GPIO pin.")
+        if pixel_width % len(pixel_pins) != 0:
+            raise ValueError(
+                f"pixel_width ({pixel_width}) must be divisible by len(pixel_pins) ({len(pixel_pins)})."
+            )
+        self._deinit_buffers()
+        self.panel_width = pixel_width // len(pixel_pins)
+        self._neopixels = []
+        self.buffers = []
+        for pin_name in pixel_pins:
+            pin = getattr(board, pin_name)
+            strip = neopixel.NeoPixel(
+                pin,
+                self.panel_width * pixel_height,
+                brightness=brightness,
+                auto_write=False,
+            )
+            self._neopixels.append(strip)
+            self.buffers.append(
+                PixelFramebuffer(
+                    strip,
+                    self.panel_width,
+                    pixel_height,
+                    orientation=VERTICAL,
+                    alternating=alternating,
+                )
+            )
+        self._hw_signature = self._current_hw_signature()
+
+    def _deinit_buffers(self):
+        for strip in self._neopixels:
+            try:
+                strip.deinit()
+            except Exception:  # pylint: disable=broad-exception-caught
+                pass
+        self._neopixels = []
+        self.buffers = []
+
+    def set_interrupt_check(self, fn):
+        self._interrupt_check = fn
+
+    def _check_interrupt(self):
+        if self._interrupted:
+            return True
+        if self._interrupt_check is None:
+            return False
+        now = time.monotonic()
+        if now - self._last_interrupt_poll >= 0.08:
+            self._last_interrupt_poll = now
+            if self._interrupt_check():
+                self._interrupted = True
+                self.start_time = 0
+                return True
+        return False
+
+    def reset_timer(self):
+        self.start_time = led_time.get_start_time()
+        self._interrupted = False
+
+    def apply_runtime_config(self, dims_changed=False):
+        if dims_changed:
+            self.reset()
+        if self._current_hw_signature() != self._hw_signature:
+            self._init_buffers()
 
     def ready(self):
+        if self._check_interrupt():
+            return False
         return led_time.ready(self.start_time, playlist_delay)
 
     def reset(self, rgb_color=(0, 0, 0)):
-        self.frame = led_image.reset(
-            led_color.swap_colors(rgb_color, color_order), pixel_height, pixel_width
-        )
+        self.frame = led_image.reset(led_color.clamp_rgb(rgb_color), pixel_height, pixel_width)
 
     def delay(self, ms):
-        led_time.delay(ms)
+        remaining = int(ms)
+        while remaining > 0 and self.start_time != 0:
+            if self._check_interrupt():
+                break
+            step = min(remaining, 25)
+            time.sleep(step / 1000.0)
+            remaining -= step
 
     def show(self, delay_ms=None):
-        enhanced_panels = []
-        for index, _ in enumerate(pixel_pins):
-            # Calculate start and end positions for slicing the frame
-            start_x = index * self.panel_width
-            end_x = start_x + self.panel_width
-
-            # Slice the frame to get the current panel
-            panel_frame = self.frame[:, start_x:end_x]
-            enhanced_panel = led_image.enhance(panel_frame, color, contrast)
-            enhanced_panels.append(enhanced_panel)
-
-            img = Image.fromarray(enhanced_panel, mode="RGB")
-            self.buffers[index].image(img)
-
-        for index, _ in enumerate(pixel_pins):
-            self.buffers[index].display()
+        enhanced_rgb = led_image.enhance(self.frame, color, contrast)
 
         now = time.monotonic()
         if (
@@ -608,19 +622,34 @@ class LiveMatrix(_BaseMatrix):
             and runtime_ipc.is_mirror_active()
         ):
             self._last_mirror_time = now
-            mirror_frame = (
-                enhanced_panels[0]
-                if len(enhanced_panels) == 1
-                else np.concatenate(enhanced_panels, axis=1)
-            )
-            if color_order != "rgb":
-                # Un-swap channels back to true RGB for the remote Studio preview
-                inv = [color_order.index("r"), color_order.index("g"), color_order.index("b")]
-                mirror_frame = mirror_frame[:, :, inv]
-            runtime_ipc.write_frame_snapshot(mirror_frame)
+            runtime_ipc.write_frame_snapshot(enhanced_rgb)
+
+        # Permute RGB channels once at the hardware output boundary
+        if color_order != "rgb":
+            channel_idx = [_CHANNEL_INDEX[ch] for ch in color_order]
+            hw_frame = enhanced_rgb[:, :, channel_idx]
+        else:
+            hw_frame = enhanced_rgb
+
+        for index, buf in enumerate(self.buffers):
+            start_x = index * self.panel_width
+            end_x = start_x + self.panel_width
+            buf.image(Image.fromarray(hw_frame[:, start_x:end_x], mode="RGB"))
+
+        for buf in self.buffers:
+            buf.display()
 
         if delay_ms is not None and delay_ms > 0:
             self.delay(delay_ms)
+
+    def close(self):
+        """Blank all LEDs and release NeoPixel hardware resources."""
+        try:
+            self.reset()
+            self.show(delay_ms=0)
+        except Exception:  # pylint: disable=broad-exception-caught
+            pass
+        self._deinit_buffers()
 
 
 # return the class for your env

@@ -83,3 +83,24 @@ def neon_text(
         base = Image.alpha_composite(base, fg_layer)
 
     self.frame[:] = np.array(base.convert("RGB"), dtype=np.uint8)
+
+
+def fit_font_size(label, max_w, max_h, ttf_file="dosis.ttf", min_size=4):
+    """Pick the largest font size whose rendered bounding box fits within max_w x max_h."""
+    best = min_size
+    for size in range(min_size, max(min_size + 1, max_h * 2)):
+        font = load_font(ttf_file, size)
+        bbox = font.getbbox(label)
+        if (bbox[2] - bbox[0]) <= max_w and (bbox[3] - bbox[1]) <= max_h:
+            best = size
+        else:
+            break
+    return best
+
+
+def centered_pos(label, font_size, width, height, ttf_file="dosis.ttf"):
+    """Return top-left draw position so `label` is visually centered in width x height."""
+    bbox = load_font(ttf_file, font_size).getbbox(label)
+    text_w = bbox[2] - bbox[0]
+    text_h = bbox[3] - bbox[1]
+    return ((width - text_w) // 2 - bbox[0], (height - text_h) // 2 - bbox[1])
