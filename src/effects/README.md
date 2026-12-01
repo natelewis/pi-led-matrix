@@ -68,6 +68,34 @@ def run(matrix, config):
     rgb = matrix.parse_color(effect_cfg.get("color"), (0, 229, 255))
 ```
 
+### Drawing with `matrix`
+
+All 2D drawing primitives, gradients, sprites, bloom, motion trails, and glowing text live directly on the `matrix` object passed into `run(matrix, config)`:
+
+```python
+import math
+import time
+
+def run(matrix, config):
+    w = max(1, int(config["pixel_width"]))
+    h = max(1, int(config["pixel_height"]))
+    start = time.monotonic()
+
+    while matrix.ready():
+        t = time.monotonic() - start
+        angle = 10.0 * math.sin(t * 2.0)
+        matrix.gradient((18, 12, 34), (56, 26, 14))
+        matrix.ellipse((w * 0.5, h * 0.55), (14, 9), angle, (120, 64, 30), -1)
+        matrix.polyfill(
+            [(w * 0.5 + 12, h * 0.48), (w * 0.5 + 19, h * 0.51), (w * 0.5 + 12, h * 0.54)],
+            (250, 195, 30),
+        )
+        matrix.bloom(radius=2, strength=0.35, threshold=150.0)
+        matrix.show()
+```
+
+See the full `matrix` API reference in [README.md](../../README.md#api).
+
 ## hallway
 
 Immersive 3D curving neon hallway with perspective portal arches, recessed overhead light panels, glossy floor reflections, traveling energy pulses, drifting light motes, and atmospheric portal fog.

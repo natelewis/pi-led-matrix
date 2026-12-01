@@ -1,4 +1,5 @@
 import json
+import math
 import os
 import sys
 import time
@@ -143,7 +144,185 @@ def reload_config():
     }
 
 
-class VirtualMatrix:
+class _BaseMatrix:
+    """Shared 2D drawing and color API inherited by VirtualMatrix and LiveMatrix."""
+
+    def _map_color(self, rgb_color):
+        return led_color.clamp_rgb(rgb_color)
+
+    def color(self, color_name):
+        return led_color.COLOR_MAP[color_name]
+
+    def parse_color(self, value, default=(255, 255, 255)):
+        return led_color.parse_color(value, default)
+
+    def random_color(self):
+        return led_color.random_color()
+
+    def hsv_color(self, h, s=0.9, v=1.0):
+        return led_color.hsv_color(h, s, v)
+
+    def swap_colors(self, rgb_color, swapped_color_order):
+        return led_color.swap_colors(rgb_color, swapped_color_order)
+
+    def image(self, img):
+        rgb_image = img.convert("RGB")
+        if rgb_image.size != (pixel_width, pixel_height):
+            rgb_image = rgb_image.resize((pixel_width, pixel_height), Image.NEAREST)
+        self.frame = np.array(rgb_image)
+
+    def gradient(self, top_rgb, bottom_rgb, mid_rgb=None, mid_pos=0.55):
+        frame = getattr(self, "frame", None)
+        if isinstance(frame, np.ndarray) and frame.ndim == 3:
+            h, w = frame.shape[:2]
+        else:
+            h, w = pixel_height, pixel_width
+        mapped_mid = self._map_color(mid_rgb) if mid_rgb is not None else None
+        self.frame = led_image.gradient(
+            h,
+            w,
+            self._map_color(top_rgb),
+            self._map_color(bottom_rgb),
+            mapped_mid,
+            mid_pos,
+        )
+
+    def decay(self, factor=0.85):
+        led_image.decay(self.frame, factor)
+
+    def bloom(self, radius=2, strength=0.45, threshold=130.0):
+        led_image.bloom(self.frame, radius, strength, threshold)
+
+    def line(self, start, end, rgb_color, width=1):
+        if not (
+            math.isfinite(start[0])
+            and math.isfinite(start[1])
+            and math.isfinite(end[0])
+            and math.isfinite(end[1])
+        ):
+            return
+        cv2.line(
+            self.frame,
+            (int(round(start[0])), int(round(start[1]))),
+            (int(round(end[0])), int(round(end[1]))),
+            self._map_color(rgb_color),
+            max(1, int(width)),
+        )
+
+    def pixel(self, start, rgb_color):
+        if not (math.isfinite(start[0]) and math.isfinite(start[1])):
+            return
+        pt = (int(round(start[0])), int(round(start[1])))
+        cv2.line(self.frame, pt, pt, self._map_color(rgb_color), 1)
+
+    def add_pixel(self, pos, rgb_color):
+        led_image.add_pixel(self.frame, pos, self._map_color(rgb_color))
+
+    def rectangle(self, start, end, rgb_color, width=-1):
+        if not (
+            math.isfinite(start[0])
+            and math.isfinite(start[1])
+            and math.isfinite(end[0])
+            and math.isfinite(end[1])
+        ):
+            return
+        cv2.rectangle(
+            self.frame,
+            (int(round(start[0])), int(round(start[1]))),
+            (int(round(end[0])), int(round(end[1]))),
+            self._map_color(rgb_color),
+            int(width),
+        )
+
+    def circle(self, center, radius, rgb_color, width=-1):
+        if not (math.isfinite(center[0]) and math.isfinite(center[1]) and math.isfinite(radius)):
+            return
+        r = int(round(radius))
+        if r < 0:
+            return
+        cv2.circle(
+            self.frame,
+            (int(round(center[0])), int(round(center[1]))),
+            r,
+            self._map_color(rgb_color),
+            int(width),
+        )
+
+    def ellipse(self, center, axes, angle, rgb_color, width=-1, start_angle=0, end_angle=360):
+        if not (
+            math.isfinite(center[0])
+            and math.isfinite(center[1])
+            and math.isfinite(axes[0])
+            and math.isfinite(axes[1])
+            and math.isfinite(angle)
+            and math.isfinite(start_angle)
+            and math.isfinite(end_angle)
+        ):
+            return
+        rx, ry = int(round(axes[0])), int(round(axes[1]))
+        if rx <= 0 or ry <= 0:
+            return
+        cv2.ellipse(
+            self.frame,
+            (int(round(center[0])), int(round(center[1]))),
+            (rx, ry),
+            float(angle),
+            float(start_angle),
+            float(end_angle),
+            self._map_color(rgb_color),
+            int(width),
+        )
+
+    def polylines(self, points, rgb_color, width=1):
+        polys = led_image.normalize_polygons(points, min_vertices=2)
+        if not polys:
+            return
+        cv2.polylines(
+            self.frame, polys, True, self._map_color(rgb_color), max(1, int(width))
+        )
+
+    def polyfill(self, points, rgb_color):
+        polys = led_image.normalize_polygons(points, min_vertices=3)
+        if not polys:
+            return
+        cv2.fillPoly(self.frame, polys, self._map_color(rgb_color))
+
+    def text(self, message, start, font_size, rgb_color, font="dosis.ttf"):
+        led_text.text(self, message, start, font_size, self._map_color(rgb_color), font)
+
+    def neon_text(
+        self,
+        message,
+        y_center,
+        rgb_color=(255, 255, 255),
+        glow=(0, 220, 255),
+        font="dosis.ttf",
+        font_size=None,
+    ):
+        mapped_glow = self._map_color(glow) if glow is not None else None
+        led_text.neon_text(
+            self,
+            message,
+            y_center,
+            self._map_color(rgb_color),
+            mapped_glow,
+            font,
+            font_size=font_size,
+        )
+
+    def sprite(self, sprite_map, start, color_map, scale=1, flip_x=False, centered=False):
+        led_image.sprite(
+            self,
+            sprite_map,
+            start,
+            color_map,
+            scale=scale,
+            flip_x=flip_x,
+            centered=centered,
+        )
+
+
+class VirtualMatrix(_BaseMatrix):
     def __init__(self):
         os.environ.setdefault("PYGAME_HIDE_SUPPORT_PROMPT", "1")
         if (
@@ -304,24 +483,6 @@ class VirtualMatrix:
             return False
         return led_time.ready(self.start_time, playlist_delay)
 
-    def color(self, color_name):
-        return led_color.COLOR_MAP[color_name]
-
-    def parse_color(self, value, default=(255, 255, 255)):
-        return led_color.parse_color(value, default)
-
-    def random_color(self):
-        return led_color.random_color()
-
-    def swap_colors(self, rgb_color, swapped_color_order):
-        return led_color.swap_colors(rgb_color, swapped_color_order)
-
-    def image(self, img):
-        rgb_image = img.convert("RGB")
-        if rgb_image.size != (pixel_width, pixel_height):
-            rgb_image = rgb_image.resize((pixel_width, pixel_height), Image.NEAREST)
-        self.frame = np.array(rgb_image)
-
     def show(self, delay_ms=None):
         self._poll_events()
 
@@ -373,30 +534,6 @@ class VirtualMatrix:
             self.pygame.time.wait(step)
             remaining -= step
 
-    def line(self, start, end, rgb_color, width):
-        cv2.line(self.frame, start, end, rgb_color, width)
-
-    def pixel(self, start, rgb_color):
-        cv2.line(self.frame, start, start, rgb_color, 1)
-
-    def rectangle(self, start, end, rgb_color, width):
-        cv2.rectangle(self.frame, start, end, rgb_color, width)
-
-    def circle(self, center, radius, rgb_color, width):
-        cv2.circle(self.frame, center, radius, rgb_color, width)
-
-    def polylines(self, points, rgb_color, width):
-        cv2.polylines(self.frame, points, True, rgb_color, width)
-
-    def polyfill(self, points, rgb_color):
-        cv2.fillPoly(self.frame, points, rgb_color)
-
-    def text(self, message, start, font_size, rgb_color, font="dosis.ttf"):
-        led_text.text(self, message, start, font_size, rgb_color, font)
-
-    def sprite(self, sprite_map, start, color_map):
-        led_image.sprite(self, sprite_map, start, color_map)
-
 
 def pixels(pixel_pin=board.D18):
     if not VIRTUAL_ENV:
@@ -409,7 +546,7 @@ def pixels(pixel_pin=board.D18):
     return None
 
 
-class LiveMatrix:
+class LiveMatrix(_BaseMatrix):
     def __init__(self):
         self.frame = []
         self.reset()
@@ -433,73 +570,19 @@ class LiveMatrix:
         self.start_time = led_time.get_start_time()
         self._last_mirror_time = 0.0
 
+    def _map_color(self, rgb_color):
+        return led_color.swap_colors(led_color.clamp_rgb(rgb_color), color_order)
+
     def ready(self):
         return led_time.ready(self.start_time, playlist_delay)
-
-    def color(self, color_name):
-        return led_color.COLOR_MAP[color_name]
-
-    def parse_color(self, value, default=(255, 255, 255)):
-        return led_color.parse_color(value, default)
-
-    def random_color(self):
-        return led_color.random_color()
-
-    def swap_colors(self, rgb_color, swapped_color_order):
-        return led_color.swap_colors(rgb_color, swapped_color_order)
 
     def reset(self, rgb_color=(0, 0, 0)):
         self.frame = led_image.reset(
             led_color.swap_colors(rgb_color, color_order), pixel_height, pixel_width
         )
 
-    def image(self, img):
-        rgb_image = img.convert("RGB")
-        if rgb_image.size != (pixel_width, pixel_height):
-            rgb_image = rgb_image.resize((pixel_width, pixel_height), Image.NEAREST)
-        self.frame = np.array(rgb_image)
-
-    def line(self, start, end, rgb_color, width):
-        cv2.line(
-            self.frame, start, end, led_color.swap_colors(rgb_color, color_order), width
-        )
-
-    def pixel(self, start, rgb_color):
-        cv2.line(
-            self.frame, start, start, led_color.swap_colors(rgb_color, color_order), 1
-        )
-
-    def rectangle(self, start, end, rgb_color, width):
-        cv2.rectangle(
-            self.frame, start, end, led_color.swap_colors(rgb_color, color_order), width
-        )
-
-    def circle(self, center, radius, rgb_color, width):
-        cv2.circle(
-            self.frame,
-            center,
-            radius,
-            led_color.swap_colors(rgb_color, color_order),
-            width,
-        )
-
-    def polylines(self, points, rgb_color, width):
-        cv2.polylines(
-            self.frame,
-            points,
-            True,
-            led_color.swap_colors(rgb_color, color_order),
-            width,
-        )
-
-    def polyfill(self, points, rgb_color):
-        cv2.fillPoly(self.frame, points, led_color.swap_colors(rgb_color, color_order))
-
     def delay(self, ms):
         led_time.delay(ms)
-
-    def sprite(self, sprite_map, start, color_map):
-        led_image.sprite(self, sprite_map, start, color_map)
 
     def show(self, delay_ms=None):
         enhanced_panels = []
@@ -538,16 +621,6 @@ class LiveMatrix:
 
         if delay_ms is not None and delay_ms > 0:
             self.delay(delay_ms)
-
-    def text(self, message, start, font_size, rgb_color, font="dosis.ttf"):
-        led_text.text(
-            self,
-            message,
-            start,
-            font_size,
-            led_color.swap_colors(rgb_color, color_order),
-            font,
-        )
 
 
 # return the class for your env
